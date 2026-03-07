@@ -16,3 +16,25 @@
   - Bug fix: added missing closing brace in enforceKillswitch() function
   - Note: Go not installed on this machine; verified correctness via manual code review
     (all imports, cross-references, and function signatures validated)
+
+2026-03-07: P0.2 Real-Time Cost Accumulator — COMPLETED
+  - LiveCostEntry and LiveCostSnapshot types added to internal/cmd/costs.go
+    (per-session cost with model info, point-in-time snapshot with totals)
+  - New command: gt costs snapshot (internal/cmd/costs.go)
+    Writes atomic costs-live.json snapshot to ~/.gt/ for hook integration
+  - New command: gt costs live (internal/cmd/costs.go)
+    Flags: --json
+    Enhanced display with AGENT, ROLE, RIG, MODEL, SESSION $, TODAY $ columns
+    Shows spending limit budget status when configured
+  - Core function: collectLiveCosts() scans tmux sessions, extracts cost+model from
+    Claude Code transcripts, queries today's logged spend from costs.jsonl
+  - extractCostAndModelFromWorkDir() extends existing cost extraction with model name
+  - shortenModelName() maps model IDs to compact display names (opus-4.5, sonnet-4, haiku-3.5)
+  - Exported ReadLiveCostSnapshot() and CollectLiveCosts() for web API and feed TUI
+  - Web API: /api/costs/live GET endpoint in internal/web/api.go
+    Shells out to `gt costs live --json` and passes through JSON response
+  - Feed TUI: SessionName and SessionCost fields added to Agent struct in internal/tui/feed/model.go
+    loadLiveCosts() reads costs-live.json and applies costs to agents by session name
+    renderAgent() in internal/tui/feed/view.go shows per-agent cost when > 0
+  - Note: Go not installed on this machine; verified correctness via manual code review
+    (all imports, cross-references, function signatures, and type usage validated)

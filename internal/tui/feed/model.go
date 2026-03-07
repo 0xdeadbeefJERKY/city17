@@ -1,7 +1,11 @@
 package feed
 
 import (
+	"encoding/json"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -53,14 +57,16 @@ type Event struct {
 
 // Agent represents an agent in the tree
 type Agent struct {
-	ID         string
-	Name       string
-	Role       string // mayor, witness, refinery, crew, polecat
-	Rig        string
-	Status     string // running, idle, working, dead
-	LastEvent  *Event
-	LastUpdate time.Time
-	Expanded   bool
+	ID          string
+	Name        string
+	Role        string // mayor, witness, refinery, crew, polecat
+	Rig         string
+	Status      string // running, idle, working, dead
+	LastEvent   *Event
+	LastUpdate  time.Time
+	Expanded    bool
+	SessionName string  // tmux session name for cost matching
+	SessionCost float64 // live session cost in USD
 }
 
 // Rig represents a rig with its agents
@@ -748,9 +754,64 @@ func (m *Model) updateViewContentLocked() {
 	if m.viewMode == ViewProblems {
 		m.problemsViewport.SetContent(m.renderProblemsContent())
 	} else {
+		m.loadLiveCosts()
 		m.treeViewport.SetContent(m.renderTree())
 		m.convoyViewport.SetContent(m.renderConvoys())
 		m.feedViewport.SetContent(m.renderFeed())
+	}
+}
+
+// loadLiveCosts reads the live cost snapshot and applies costs to agents.
+// Caller must hold m.mu.
+func (m *Model) loadLiveCosts() {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return
+	}
+
+	// Try GT_HOME first, then ~/.gt
+	dataDir := os.Getenv("GT_HOME")
+	if dataDir != "" {
+		dataDir = filepath.Join(dataDir, ".gt")
+	} else {
+		dataDir = filepath.Join(home, ".gt")
+	}
+
+	livePath := filepath.Join(dataDir, "costs-live.json")
+	data, err := os.ReadFile(livePath)
+	if err != nil {
+		return
+	}
+
+	var snapshot struct {
+		Timestamp time.Time `json:"timestamp"`
+		Sessions  []struct {
+			Session string  `json:"session"`
+			CostUSD float64 `json:"cost_usd"`
+		} `json:"sessions"`
+	}
+	if err := json.Unmarshal(data, &snapshot); err != nil {
+		return
+	}
+
+	// Skip if stale (>60s)
+	if time.Since(snapshot.Timestamp) > 60*time.Second {
+		return
+	}
+
+	// Build lookup map
+	costBySession := make(map[string]float64)
+	for _, s := range snapshot.Sessions {
+		costBySession[s.Session] = s.CostUSD
+	}
+
+	// Apply to agents
+	for _, rig := range m.rigs {
+		for _, agent := range rig.Agents {
+			if cost, ok := costBySession[agent.SessionName]; ok {
+				agent.SessionCost = cost
+			}
+		}
 	}
 }
 
@@ -784,11 +845,17 @@ func (m *Model) addEventLocked(e Event) bool {
 		if e.Actor != "" {
 			agent, ok := rig.Agents[e.Actor]
 			if !ok {
+				// Extract short name from actor path (e.g., "gastown/crew/joe" -> "joe")
+				shortName := e.Actor
+				if parts := strings.Split(e.Actor, "/"); len(parts) > 0 {
+					shortName = parts[len(parts)-1]
+				}
 				agent = &Agent{
-					ID:   e.Actor,
-					Name: e.Actor,
-					Role: e.Role,
-					Rig:  e.Rig,
+					ID:          e.Actor,
+					Name:        e.Actor,
+					Role:        e.Role,
+					Rig:         e.Rig,
+					SessionName: deriveSessionName(e.Rig, e.Role, shortName),
 				}
 				rig.Agents[e.Actor] = agent
 			}

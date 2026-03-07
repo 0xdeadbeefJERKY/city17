@@ -386,7 +386,13 @@ func (m *Model) renderAgent(icon string, agent *Agent, indent int) string {
 		activity = fmt.Sprintf(" [%s] %s", age, msg)
 	}
 
-	line := prefix + nameStyle.Render(name+statusIndicator) + TimestampStyle.Render(activity)
+	// Cost display
+	costStr := ""
+	if agent.SessionCost > 0 {
+		costStr = " " + AgentIdleStyle.Render(fmt.Sprintf("$%.2f", agent.SessionCost))
+	}
+
+	line := prefix + nameStyle.Render(name+statusIndicator) + costStr + TimestampStyle.Render(activity)
 	return line
 }
 

@@ -128,6 +128,18 @@ Examples:
 	RunE: runCostsMigrate,
 }
 
+var costsSnapshotCmd = &cobra.Command{
+	Use:   "snapshot",
+	Short: "Snapshot current session costs to live cost file (called by hooks)",
+	RunE:  runCostsSnapshot,
+}
+
+var costsLiveCmd = &cobra.Command{
+	Use:   "live",
+	Short: "Show real-time costs from all running sessions with model and daily totals",
+	RunE:  runCostsLive,
+}
+
 func init() {
 	rootCmd.AddCommand(costsCmd)
 	costsCmd.Flags().BoolVar(&costsJSON, "json", false, "Output as JSON")
@@ -151,6 +163,13 @@ func init() {
 	// Add migrate subcommand
 	costsCmd.AddCommand(costsMigrateCmd)
 	costsMigrateCmd.Flags().BoolVar(&migrateDryRun, "dry-run", false, "Preview what would be migrated without making changes")
+
+	// Add snapshot subcommand
+	costsCmd.AddCommand(costsSnapshotCmd)
+
+	// Add live subcommand
+	costsCmd.AddCommand(costsLiveCmd)
+	costsLiveCmd.Flags().BoolVar(&costsJSON, "json", false, "Output as JSON")
 }
 
 // SessionCost represents cost info for a single session.
@@ -161,6 +180,26 @@ type SessionCost struct {
 	Worker  string  `json:"worker,omitempty"`
 	Cost    float64 `json:"cost_usd"`
 	Running bool    `json:"running"`
+}
+
+// LiveCostEntry represents a snapshot of a running session's cost.
+type LiveCostEntry struct {
+	Session   string    `json:"session"`
+	Role      string    `json:"role"`
+	Rig       string    `json:"rig,omitempty"`
+	Worker    string    `json:"worker,omitempty"`
+	Model     string    `json:"model,omitempty"`
+	CostUSD   float64   `json:"cost_usd"`
+	Running   bool      `json:"running"`
+	Timestamp time.Time `json:"timestamp"`
+}
+
+// LiveCostSnapshot represents a point-in-time cost snapshot of all running sessions.
+type LiveCostSnapshot struct {
+	Timestamp  time.Time       `json:"timestamp"`
+	Sessions   []LiveCostEntry `json:"sessions"`
+	TotalLive  float64         `json:"total_live_usd"`
+	TotalToday float64         `json:"total_today_usd"`
 }
 
 // CostEntry is a ledger entry for historical cost tracking.
@@ -1592,4 +1631,270 @@ func runCostsMigrate(cmd *cobra.Command, args []string) error {
 	fmt.Println(style.Dim.Render("New session costs will use ~/.gt/costs.jsonl + daily digests."))
 
 	return nil
+}
+
+// --- Live cost snapshot and live display ---
+
+// getLiveCostsPath returns the path to the live costs snapshot file.
+func getLiveCostsPath() string {
+	return filepath.Join(gtDataDir(), "costs-live.json")
+}
+
+// extractCostAndModelFromWorkDir extracts cost and model from Claude Code transcript for a working directory.
+func extractCostAndModelFromWorkDir(workDir string) (float64, string, error) {
+	projectDir, err := getClaudeProjectDir(workDir)
+	if err != nil {
+		return 0, "", fmt.Errorf("getting project dir: %w", err)
+	}
+
+	transcriptPath, err := findLatestTranscript(projectDir)
+	if err != nil {
+		return 0, "", fmt.Errorf("finding transcript: %w", err)
+	}
+
+	usage, err := parseTranscriptUsage(transcriptPath)
+	if err != nil {
+		return 0, "", fmt.Errorf("parsing transcript: %w", err)
+	}
+
+	return calculateCost(usage), usage.Model, nil
+}
+
+// collectLiveCosts gathers real-time cost data from all running sessions.
+func collectLiveCosts() (*LiveCostSnapshot, error) {
+	t := tmux.NewTmux()
+	sessions, err := t.ListSessions()
+	if err != nil {
+		return nil, fmt.Errorf("listing sessions: %w", err)
+	}
+
+	var entries []LiveCostEntry
+	var totalLive float64
+
+	for _, sess := range sessions {
+		if !session.IsKnownSession(sess) {
+			continue
+		}
+
+		role, rig, worker := parseSessionName(sess)
+
+		workDir, err := getTmuxSessionWorkDir(sess)
+		if err != nil {
+			continue
+		}
+
+		cost, model, err := extractCostAndModelFromWorkDir(workDir)
+		if err != nil {
+			cost = 0.0
+			model = ""
+		}
+
+		running := t.IsAgentRunning(sess)
+
+		entries = append(entries, LiveCostEntry{
+			Session:   sess,
+			Role:      role,
+			Rig:       rig,
+			Worker:    worker,
+			Model:     model,
+			CostUSD:   cost,
+			Running:   running,
+			Timestamp: time.Now(),
+		})
+		totalLive += cost
+	}
+
+	sort.Slice(entries, func(i, j int) bool {
+		return entries[i].Session < entries[j].Session
+	})
+
+	// Get today's logged spend
+	todayEntries, _ := querySessionCostEntries(time.Now())
+	var totalToday float64
+	for _, e := range todayEntries {
+		totalToday += e.CostUSD
+	}
+
+	return &LiveCostSnapshot{
+		Timestamp:  time.Now(),
+		Sessions:   entries,
+		TotalLive:  totalLive,
+		TotalToday: totalToday,
+	}, nil
+}
+
+// runCostsSnapshot captures current session costs and writes them to costs-live.json.
+func runCostsSnapshot(cmd *cobra.Command, args []string) error {
+	// Reuse the existing live session scanning logic
+	snapshot, err := collectLiveCosts()
+	if err != nil {
+		return err
+	}
+
+	// Write to costs-live.json
+	livePath := getLiveCostsPath()
+	// Ensure directory exists
+	if err := os.MkdirAll(filepath.Dir(livePath), 0755); err != nil {
+		return fmt.Errorf("creating live costs directory: %w", err)
+	}
+
+	data, err := json.MarshalIndent(snapshot, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshaling live costs: %w", err)
+	}
+
+	// Atomic write via temp file
+	tmpPath := livePath + ".tmp"
+	if err := os.WriteFile(tmpPath, data, 0644); err != nil {
+		return fmt.Errorf("writing live costs: %w", err)
+	}
+	if err := os.Rename(tmpPath, livePath); err != nil {
+		return fmt.Errorf("renaming live costs: %w", err)
+	}
+
+	return nil
+}
+
+// runCostsLive shows real-time costs with model and daily totals.
+func runCostsLive(cmd *cobra.Command, args []string) error {
+	snapshot, err := collectLiveCosts()
+	if err != nil {
+		return err
+	}
+
+	if costsJSON {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(snapshot)
+	}
+
+	return outputLiveCostsHuman(snapshot)
+}
+
+func outputLiveCostsHuman(snapshot *LiveCostSnapshot) error {
+	if len(snapshot.Sessions) == 0 {
+		fmt.Println(style.Dim.Render("No Gas Town sessions found"))
+		return nil
+	}
+
+	fmt.Printf("\n%s Live Session Costs\n\n", style.Bold.Render("$"))
+
+	// Build today's costs by session for the TODAY column
+	todayBySession := make(map[string]float64)
+	todayEntries, _ := querySessionCostEntries(time.Now())
+	for _, e := range todayEntries {
+		todayBySession[e.SessionID] += e.CostUSD
+	}
+
+	// Header
+	fmt.Printf("%-22s %-10s %-15s %-25s %10s %10s\n",
+		"AGENT", "ROLE", "RIG", "MODEL", "SESSION $", "TODAY $")
+	fmt.Println(strings.Repeat("-", 95))
+
+	for _, c := range snapshot.Sessions {
+		statusIcon := style.Success.Render("*")
+		if !c.Running {
+			statusIcon = style.Dim.Render("o")
+		}
+
+		rigWorker := c.Rig
+		if c.Worker != "" && c.Worker != c.Rig {
+			if rigWorker != "" {
+				rigWorker += "/" + c.Worker
+			} else {
+				rigWorker = c.Worker
+			}
+		}
+
+		// Shorten model name for display
+		model := shortenModelName(c.Model)
+
+		// Today's total for this session (from log)
+		todayStr := ""
+		sessionToday := todayBySession[c.Session]
+		if sessionToday > 0 {
+			todayStr = fmt.Sprintf("$%.2f", sessionToday)
+		}
+
+		fmt.Printf("%s %-20s %-10s %-15s %-25s %10s %10s\n",
+			statusIcon,
+			c.Session,
+			c.Role,
+			rigWorker,
+			model,
+			fmt.Sprintf("$%.2f", c.CostUSD),
+			todayStr)
+	}
+
+	fmt.Println(strings.Repeat("-", 95))
+	fmt.Printf("%-22s %-10s %-15s %-25s %10s %10s\n",
+		style.Bold.Render("TOTAL"), "", "", "",
+		style.Bold.Render(fmt.Sprintf("$%.2f", snapshot.TotalLive)),
+		style.Bold.Render(fmt.Sprintf("$%.2f", snapshot.TotalToday)))
+
+	// Show spending limit status
+	limits := loadSpendingLimits()
+	if limits != nil && limits.DailyLimitUSD > 0 {
+		combined := snapshot.TotalLive + snapshot.TotalToday
+		pct := (combined / limits.DailyLimitUSD) * 100
+		statusIcon := style.Success.Render("*")
+		if pct >= 100 {
+			statusIcon = style.Error.Render("!")
+		} else if pct >= float64(limits.WarningThresholdPct) {
+			statusIcon = style.Warning.Render("!")
+		}
+		fmt.Printf("\n  %s Budget: $%.2f / $%.2f (%.0f%%)\n",
+			statusIcon, combined, limits.DailyLimitUSD, pct)
+	}
+
+	fmt.Println()
+	return nil
+}
+
+// shortenModelName returns a compact display name for a model.
+func shortenModelName(model string) string {
+	replacements := map[string]string{
+		"claude-opus-4-5-20251101":  "opus-4.5",
+		"claude-sonnet-4-20250514":  "sonnet-4",
+		"claude-3-5-haiku-20241022": "haiku-3.5",
+	}
+	if short, ok := replacements[model]; ok {
+		return short
+	}
+	if model == "" {
+		return "-"
+	}
+	// Truncate long model names
+	if len(model) > 25 {
+		return model[:22] + "..."
+	}
+	return model
+}
+
+// ReadLiveCostSnapshot reads the latest live cost snapshot from disk.
+// Returns nil if the file doesn't exist or is stale (>60s old).
+func ReadLiveCostSnapshot() *LiveCostSnapshot {
+	livePath := getLiveCostsPath()
+	data, err := os.ReadFile(livePath)
+	if err != nil {
+		return nil
+	}
+
+	var snapshot LiveCostSnapshot
+	if err := json.Unmarshal(data, &snapshot); err != nil {
+		return nil
+	}
+
+	// Consider stale if older than 60 seconds
+	if time.Since(snapshot.Timestamp) > 60*time.Second {
+		return nil
+	}
+
+	return &snapshot
+}
+
+// CollectLiveCosts gathers real-time cost data from all running sessions.
+// This is exported for use by the web API.
+func CollectLiveCosts() (*LiveCostSnapshot, error) {
+	return collectLiveCosts()
 }

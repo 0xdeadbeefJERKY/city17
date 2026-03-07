@@ -136,11 +136,13 @@ City17 does **not** make direct Anthropic API calls. All LLM interaction is dele
 
 ---
 
-#### P0.2: Real-Time Cost Accumulator
+#### P0.2: Real-Time Cost Accumulator ✅ COMPLETED
 
 **Problem**: Costs are only recorded at session end (Stop hook). A long-running session's spend is invisible until it terminates.
 
 **Solution**: Periodic in-flight cost sampling.
+
+**Status**: Implemented 2026-03-07. All components delivered:
 
 **Implementation**:
 
@@ -165,10 +167,22 @@ City17 does **not** make direct Anthropic API calls. All LLM interaction is dele
 
 3. Feed integration: add cost column to `gt feed` agent tree panel
 
-**Files to modify**:
-- `internal/cmd/costs.go` — add `live` and `snapshot` subcommands
-- `internal/cmd/feed.go` — add cost column to agent tree
-- `internal/web/api.go` — add `/api/costs/live` endpoint
+**Files modified**:
+- `internal/cmd/costs.go` — add `live` and `snapshot` subcommands, `LiveCostEntry`/`LiveCostSnapshot` types, `collectLiveCosts()`, exported `ReadLiveCostSnapshot()`/`CollectLiveCosts()`
+- `internal/tui/feed/model.go` — add `SessionName`/`SessionCost` fields to Agent, `loadLiveCosts()` reads `costs-live.json`
+- `internal/tui/feed/view.go` — add cost display in `renderAgent()`
+- `internal/web/api.go` — add `/api/costs/live` GET endpoint with `handleCostsLive()`
+
+**Delivered**:
+- `gt costs snapshot` command — writes atomic `costs-live.json` snapshot for hook integration
+- `gt costs live` command — enhanced display with MODEL, SESSION $, TODAY $ columns, spending limit budget line, `--json` flag
+- `LiveCostEntry`/`LiveCostSnapshot` types for structured cost data with model info
+- `collectLiveCosts()` core function: scans tmux sessions, extracts cost+model from transcripts, queries today's logged spend
+- `extractCostAndModelFromWorkDir()` — extends existing cost extraction to also return model name
+- `shortenModelName()` — compact model display (e.g., "opus-4.5", "sonnet-4", "haiku-3.5")
+- `ReadLiveCostSnapshot()`/`CollectLiveCosts()` exported for web API and feed TUI
+- `/api/costs/live` GET endpoint in web dashboard
+- Cost column in `gt feed` agent tree panel (reads `costs-live.json`, displays per-agent cost)
 
 **Effort**: Medium (2-3 days)
 

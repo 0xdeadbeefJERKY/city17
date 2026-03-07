@@ -53,6 +53,7 @@ type Event struct {
 	Rig     string // which rig
 	Role    string // actor's role
 	Raw     string // raw line for fallback display
+	CostUSD float64 // optional cost annotation (from live snapshot)
 }
 
 // Agent represents an agent in the tree
@@ -112,6 +113,12 @@ type Model struct {
 	lastProblemsCheck time.Time
 	problemsError     error // last error from problems fetch
 
+	// Efficiency panel
+	showEfficiency    bool
+	efficiencyData    *EfficiencyData
+	lastEfficiencyFetch time.Time
+	costMode          bool // --cost-mode flag: start with efficiency panel visible
+
 	// Event source
 	eventChan <-chan Event
 	done      chan struct{}
@@ -166,6 +173,16 @@ func (m *Model) SetTownRoot(townRoot string) {
 	m.mu.Unlock()
 }
 
+// SetCostMode enables cost-focused mode (shows efficiency panel on startup).
+func (m *Model) SetCostMode(enabled bool) {
+	m.mu.Lock()
+	m.costMode = enabled
+	if enabled {
+		m.showEfficiency = true
+	}
+	m.mu.Unlock()
+}
+
 // Init initializes the model
 func (m *Model) Init() tea.Cmd {
 	cmds := []tea.Cmd{
@@ -176,6 +193,10 @@ func (m *Model) Init() tea.Cmd {
 	// If starting in problems view, fetch problems immediately
 	if m.viewMode == ViewProblems {
 		cmds = append(cmds, m.fetchProblems())
+	}
+	// If cost mode or efficiency panel visible, fetch efficiency data
+	if m.showEfficiency {
+		cmds = append(cmds, m.fetchEfficiencyData())
 	}
 	return tea.Batch(cmds...)
 }
@@ -342,6 +363,28 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, m.fetchProblems())
 		}
 
+	case efficiencyUpdateMsg:
+		if msg.data != nil {
+			// Fresh data arrived
+			m.mu.Lock()
+			m.efficiencyData = msg.data
+			m.lastEfficiencyFetch = time.Now()
+			scheduleNext := m.showEfficiency
+			m.mu.Unlock()
+			m.updateViewportSizes()
+			if scheduleNext {
+				cmds = append(cmds, m.efficiencyRefreshTick())
+			}
+		} else {
+			// Tick fired - fetch new data if panel is visible
+			m.mu.RLock()
+			visible := m.showEfficiency
+			m.mu.RUnlock()
+			if visible {
+				cmds = append(cmds, m.fetchEfficiencyData())
+			}
+		}
+
 	case tickMsg:
 		cmds = append(cmds, tick())
 	}
@@ -378,6 +421,9 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.help.ShowAll = m.showHelp
 		m.mu.Unlock()
 		return m, nil
+
+	case key.Matches(msg, m.keys.ToggleEfficiency):
+		return m.toggleEfficiency()
 
 	case key.Matches(msg, m.keys.ToggleProblems):
 		return m.toggleProblemsView()
@@ -479,6 +525,35 @@ func (m *Model) toggleProblemsView() (tea.Model, tea.Cmd) {
 		return m, m.fetchProblems()
 	}
 	return m, nil
+}
+
+// toggleEfficiency toggles the efficiency panel visibility
+func (m *Model) toggleEfficiency() (tea.Model, tea.Cmd) {
+	m.mu.Lock()
+	m.showEfficiency = !m.showEfficiency
+	show := m.showEfficiency
+	m.mu.Unlock()
+	m.updateViewportSizes()
+	if show {
+		return m, m.fetchEfficiencyData()
+	}
+	return m, nil
+}
+
+// fetchEfficiencyData returns a command that fetches efficiency metrics
+func (m *Model) fetchEfficiencyData() tea.Cmd {
+	return func() tea.Msg {
+		fn := m.fetchEfficiency()
+		data := fn()
+		return efficiencyUpdateMsg{data: &data}
+	}
+}
+
+// efficiencyRefreshTick returns a command that schedules the next efficiency refresh
+func (m *Model) efficiencyRefreshTick() tea.Cmd {
+	return tea.Tick(15*time.Second, func(t time.Time) tea.Msg {
+		return efficiencyUpdateMsg{} // Empty triggers refresh
+	})
 }
 
 // handleTabKey handles Tab key for panel/problem cycling
@@ -698,7 +773,13 @@ func (m *Model) updateViewportSizes() {
 		borderHeight = 2 // single panel
 	}
 
-	availableHeight := m.height - headerHeight - statusHeight - helpHeight - borderHeight
+	// Efficiency panel takes 4 lines (border top + 1-2 content + border bottom)
+	efficiencyHeight := 0
+	if m.showEfficiency && m.viewMode != ViewProblems {
+		efficiencyHeight = 4
+	}
+
+	availableHeight := m.height - headerHeight - statusHeight - helpHeight - borderHeight - efficiencyHeight
 	if availableHeight < 6 {
 		availableHeight = 6
 	}
@@ -861,6 +942,15 @@ func (m *Model) addEventLocked(e Event) bool {
 			}
 			agent.LastEvent = &e
 			agent.LastUpdate = e.Time
+		}
+	}
+
+	// Annotate event with agent's session cost if available
+	if e.Rig != "" && e.Actor != "" {
+		if rig, ok := m.rigs[e.Rig]; ok {
+			if agent, ok := rig.Agents[e.Actor]; ok && agent.SessionCost > 0 {
+				e.CostUSD = agent.SessionCost
+			}
 		}
 	}
 

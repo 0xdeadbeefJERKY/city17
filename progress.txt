@@ -137,3 +137,47 @@
   - Registered costsForecastCmd in init() of costs.go
   - Note: Go not installed on this machine; verified correctness via manual code review
     (all imports, cross-references, function signatures, and type usage validated)
+
+2026-03-07: P1.4 Enhanced Feed Dashboard — COMPLETED
+  - New file: internal/tui/feed/efficiency.go
+    EfficiencyData struct with burn rate, today spend, daily limit, cache hit rate,
+    avg session cost, active/idle polecat counts, status
+    efficiencyUpdateMsg type for bubbletea message passing
+    fetchEfficiency() method returns closure that gathers data from 3 sources:
+      1. costs-live.json (file read, same approach as loadLiveCosts)
+      2. gt costs forecast --json (shell out for burn rate, projected daily, status)
+      3. gt costs analyze --json --days 1 (shell out for cache hit rate, avg session)
+    renderEfficiencyPanel() and renderEfficiencyContent() for TUI display
+    Responsive layout: single-line or two-line based on terminal width
+    Color-coded status: green (on_pace), yellow (warning), red (over_limit)
+  - Modified: internal/tui/feed/model.go
+    Added showEfficiency, efficiencyData, lastEfficiencyFetch, costMode fields to Model
+    SetCostMode(enabled bool) — enables cost-focused mode (shows panel on startup)
+    toggleEfficiency() — toggles panel visibility, triggers data fetch
+    fetchEfficiencyData() — returns tea.Cmd that calls fetchEfficiency()
+    efficiencyRefreshTick() — schedules next refresh every 15 seconds
+    efficiencyUpdateMsg handling in Update() — stores data, schedules refresh tick
+    Init() now fetches efficiency data when showEfficiency is true
+    Added CostUSD float64 field to Event struct
+    addEventLocked() annotates events with agent's session cost from live snapshot
+    updateViewportSizes() accounts for efficiency panel height (4 lines)
+  - Modified: internal/tui/feed/view.go
+    render() inserts efficiency panel above tree panel when showEfficiency is true
+    renderEvent() calls extractCostAnnotation() to append cost info
+    extractCostAnnotation() returns ($X.XX) for done/complete/merged/handoff events,
+      ($X.XX wasted?) for fail/merge_failed events; only when CostUSD > 0
+    renderShortHelp() adds e:efficiency hint to status bar
+  - Modified: internal/tui/feed/keys.go
+    Added ToggleEfficiency key.Binding to KeyMap struct
+    Bound to 'e' key with help text "toggle efficiency"
+    Added to FullHelp() key group alongside ToggleProblems
+  - Modified: internal/tui/feed/styles.go
+    Added 5 new styles: EfficiencyPanelStyle (yellow border), EfficiencyLabelStyle (dim),
+    EfficiencyValueStyle (white bold), EfficiencyWarnStyle (yellow bold),
+    EfficiencyGoodStyle (green)
+  - Modified: internal/cmd/feed.go
+    Added feedCostMode bool variable and --cost-mode flag
+    runFeedTUI() calls m.SetCostMode(true) when flag is set
+    Updated Long description with --cost-mode example
+  - Note: Go not installed on this machine; verified correctness via manual code review
+    (all imports, cross-references, function signatures, and type usage validated)

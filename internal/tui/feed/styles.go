@@ -162,6 +162,26 @@ var (
 	ZombieStyle = lipgloss.NewStyle().
 			Foreground(colorDim)
 
+	// Efficiency panel styles
+	EfficiencyPanelStyle = lipgloss.NewStyle().
+				Border(lipgloss.RoundedBorder()).
+				BorderForeground(colorWarning).
+				Padding(0, 1)
+
+	EfficiencyLabelStyle = lipgloss.NewStyle().
+				Foreground(colorDim)
+
+	EfficiencyValueStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color("15")).
+				Bold(true)
+
+	EfficiencyWarnStyle = lipgloss.NewStyle().
+				Foreground(colorWarning).
+				Bold(true)
+
+	EfficiencyGoodStyle = lipgloss.NewStyle().
+				Foreground(colorSuccess)
+
 	// Event symbols
 	EventSymbols = map[string]string{
 		"create":   "+",

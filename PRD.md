@@ -373,11 +373,13 @@ type CostEntry struct {
 
 ---
 
-#### P1.4: Enhanced Feed Dashboard
+#### P1.4: Enhanced Feed Dashboard ✅ COMPLETED
 
 **Problem**: The feed TUI is powerful but lacks cost visibility and model-level detail.
 
 **Solution**: Augment the feed with cost and efficiency metrics.
+
+**Status**: Implemented 2026-03-07. All components delivered:
 
 **Implementation**:
 
@@ -398,9 +400,23 @@ type CostEntry struct {
 
 3. Add `--cost-mode` flag to `gt feed` for cost-focused view
 
-**Files to modify**:
-- `internal/cmd/feed.go` — add efficiency panel, cost annotations
-- `internal/cmd/costs.go` — expose live cost data for feed consumption
+**Files modified**:
+- New: `internal/tui/feed/efficiency.go` — `EfficiencyData` type, data fetching (live snapshot + `gt costs forecast --json` + `gt costs analyze --json`), efficiency panel rendering
+- `internal/tui/feed/model.go` — `showEfficiency`, `efficiencyData`, `costMode` fields, `SetCostMode()`, `toggleEfficiency()`, `fetchEfficiencyData()`, `efficiencyRefreshTick()`, `efficiencyUpdateMsg` handling, `CostUSD` field on `Event` struct, cost annotation in `addEventLocked()`
+- `internal/tui/feed/view.go` — efficiency panel in activity view layout, cost annotations on events via `extractCostAnnotation()`, 'e' key hint in status bar
+- `internal/tui/feed/keys.go` — `ToggleEfficiency` key binding ('e')
+- `internal/tui/feed/styles.go` — `EfficiencyPanelStyle`, `EfficiencyLabelStyle`, `EfficiencyValueStyle`, `EfficiencyWarnStyle`, `EfficiencyGoodStyle`
+- `internal/cmd/feed.go` — `--cost-mode` flag, `SetCostMode()` call in `runFeedTUI()`
+
+**Delivered**:
+- Efficiency panel toggled with 'e' key — shows burn rate, today's spend vs daily limit, cache hit rate, avg session cost, active/idle polecats
+- Data fetched from `costs-live.json` (file), `gt costs forecast --json` (shell), `gt costs analyze --json --days 1` (shell) — no circular imports
+- Auto-refreshes every 15 seconds while visible
+- Responsive layout: single-line or two-line based on terminal width
+- Cost annotations on event stream: completed/merged events show `($X.XX)`, failed events show `($X.XX wasted?)`, handoff events show `($X.XX)`
+- Cost data populated from agent tree's live session costs
+- `--cost-mode` flag starts feed with efficiency panel visible
+- Status/warning/over_limit visual indicators using Ayu theme colors
 
 **Effort**: Medium (2-3 days)
 

@@ -1,0 +1,903 @@
+# City17: Gastown Evolution PRD
+
+## Executive Summary
+
+City17 is a fork of Steve Yegge's [Gastown](https://github.com/steveyegge/gastown) — a multi-agent orchestration system that coordinates Claude Code instances via tmux sessions, a git-backed issue tracker (beads/Dolt), and a mail-based inter-agent communication protocol. The system manages autonomous worker agents ("polecats"), a merge queue processor ("refinery"), monitoring agents ("witness", "deacon"), and a coordinator ("mayor").
+
+This PRD defines a prioritized roadmap to evolve City17 across four axes:
+1. **Cost Efficiency** — reduce API credit burn (the most urgent concern)
+2. **Observability** — real-time visibility into spend, throughput, and agent health
+3. **User Control & Customization** — give operators fine-grained knobs
+4. **Architectural Efficiency** — reduce systemic waste in the orchestration layer
+
+---
+
+## Current State Analysis
+
+### How Credits Are Consumed
+
+City17 does **not** make direct Anthropic API calls. All LLM interaction is delegated to Claude Code instances running in tmux panes. The Go CLI (`gt`) manages lifecycle, context injection, and coordination. Credits are consumed indirectly through:
+
+| Vector | Mechanism | Frequency | Relative Cost |
+|--------|-----------|-----------|--------------|
+| **Role template injection** | `gt prime` injects 2,100–3,000 tokens of role instructions per session start | Every session start, handoff, compaction | HIGH |
+| **Patrol cycles** | Deacon, Witness, Refinery run continuous patrol molecules with 10–28 steps each | Every 1–5 minutes (backoff) | HIGH |
+| **Polecat work sessions** | Full 7-step molecule per work item (load→branch→implement→review→build→commit→submit) | Per issue | MEDIUM |
+| **Handoff/compaction** | Context window fills → `gt handoff --cycle` → fresh session with full re-prime | Per context window fill | MEDIUM |
+| **Refinery gate runs** | Quality gates on merge batches; O(log N) bisection on failure | Per merge batch | MEDIUM |
+| **Mail injection** | `gt mail check --inject` on every UserPromptSubmit (autonomous roles) | Every agent turn | LOW |
+| **Beads/Dolt operations** | Database queries for state, hooks, agent beads (not LLM calls but add latency) | Continuous | NEGLIGIBLE |
+
+### Current Cost Controls
+
+| Control | Status | Notes |
+|---------|--------|-------|
+| Cost tiers (standard/economy/budget) | Exists | Maps roles to model tiers. Budget uses haiku for patrols, sonnet for workers |
+| Per-session cost recording | Exists | `gt costs record` on Stop hook → `~/.gt/costs.jsonl` |
+| Daily cost digests | Exists | `gt costs digest` aggregates into beads |
+| Quota rotation | Exists | Swaps keychain tokens when rate-limited |
+| Spending limits | **Missing** | No hard caps on daily/weekly/per-rig spend |
+| Real-time cost dashboard | **Missing** | Costs only visible post-hoc via `gt costs` |
+| Per-task cost attribution | **Partial** | work_item field in cost entries, but no aggregation by convoy/epic |
+| Model pricing table | Hardcoded | `costs.go:222-238` — not user-configurable |
+
+### Current Observability
+
+| Capability | Status | Notes |
+|------------|--------|-------|
+| Activity feed TUI | Exists | `gt feed` with vim-like navigation, multi-source events |
+| Problems view | Exists | `gt feed -p` detects stuck agents (GUPP violations) |
+| Web dashboard | Exists | `gt dashboard` with htmx auto-refresh |
+| OpenTelemetry | Exists (opt-in) | `GT_OTEL_METRICS_URL` / `GT_OTEL_LOGS_URL` env vars |
+| Agent state tracking | Exists | Working/Idle/Stalled/Zombie states via beads |
+| Respawn circuit breaker | Exists | `DefaultMaxBeadRespawns = 3` prevents spawn storms |
+| Token-level analytics | **Missing** | No breakdown of input/output/cache tokens per agent or task |
+| Cost-per-convoy view | **Missing** | No aggregation of costs by work batch |
+| Predictive cost alerts | **Missing** | No "on pace to spend $X today" warnings |
+| Model usage breakdown | **Missing** | No visibility into which model each agent uses |
+
+### Current Customization
+
+| Capability | Status | Notes |
+|------------|--------|-------|
+| Custom agent presets | Exists | `gt config agent set` for custom runtimes |
+| Per-role agent selection | Exists | `RoleAgents` map in settings |
+| Operational thresholds | Exists | 50+ tunable timeouts in `settings/config.json` |
+| Formula/molecule definitions | **Fixed** | TOML formulas versioned in codebase, not user-editable |
+| Per-rig configuration | **Missing** | All rigs share town-level settings |
+| Quality gate customization | **Partial** | setup/typecheck/test/lint/build commands configurable per formula, not per rig |
+| Scheduling policies | **Partial** | `scheduler.max_polecats` exists but no sophisticated policies |
+| Template customization | **Missing** | Role templates are baked into the binary |
+
+---
+
+## Proposed Changes — Prioritized
+
+### P0: Cost Guardrails (Critical — prevents runaway billing)
+
+#### P0.1: Spending Limits and Kill Switch ✅ COMPLETED
+
+**Problem**: There is no mechanism to cap spending. A misconfigured patrol loop or spawn storm can burn through credits unbounded.
+
+**Solution**: Add hierarchical spending limits with automatic enforcement.
+
+**Status**: Implemented 2026-03-07. All components delivered:
+
+**Implementation**:
+
+1. Add to `TownSettings` (settings/config.json):
+```json
+{
+  "spending_limits": {
+    "daily_limit_usd": 50.00,
+    "weekly_limit_usd": 200.00,
+    "per_rig_daily_limit_usd": 25.00,
+    "per_convoy_limit_usd": 10.00,
+    "warning_threshold_pct": 80,
+    "action_on_limit": "pause_autonomous"
+  }
+}
+```
+
+2. Modify `gt costs record` (Stop hook) to check accumulated spend against limits:
+   - On warning threshold: inject warning into mayor's mail
+   - On limit breach: `action_on_limit` options:
+     - `pause_autonomous` — kill all autonomous agents (polecats, witness, refinery, deacon), keep mayor/crew alive
+     - `pause_all` — kill everything except mayor
+     - `warn_only` — log + mail to mayor, don't stop agents
+     - `kill_all` — full shutdown
+
+3. Add `gt spending` command for real-time spend queries:
+   - `gt spending` — today's total, breakdown by role/rig
+   - `gt spending --remaining` — budget remaining before limits hit
+   - `gt spending --forecast` — projected daily spend at current burn rate
+
+4. Add `gt killswitch` command for emergency shutdowns:
+   - `gt killswitch` — immediately kill all autonomous agents
+   - `gt killswitch --all` — kill everything
+   - `gt killswitch --thaw` — restart agents after limit increase
+
+**Files to modify**:
+- `internal/config/types.go` — add `SpendingLimits` struct
+- `internal/cmd/costs.go` — add limit checking in `runCostsRecord()`
+- New: `internal/cmd/spending.go` — spending queries
+- New: `internal/cmd/killswitch.go` — emergency controls
+- `internal/session/lifecycle.go` — check limits before spawning
+
+**Effort**: Medium (2-3 days)
+
+**Delivered**:
+- `SpendingLimitsConfig` struct in `internal/config/types.go` with daily/weekly/per-rig/per-convoy limits, warning threshold, and action-on-limit
+- `gt spending` command (`internal/cmd/spending.go`) with `--remaining`, `--forecast`, `--json` flags
+- `gt killswitch` command (`internal/cmd/killswitch.go`) with `--all`, `--force`, `--thaw` flags
+- Limit checking in `runCostsRecord()` via `checkAndEnforceSpendingLimits()` — automatically enforces limits on every session end
+- Pre-spawn limit checking in `polecat_spawn.go:StartSession()` — blocks new polecat sessions when limits exceeded
+- Helper functions: `CheckSpendingLimits()`, `CheckRigSpendingLimits()`, `GetTodaySpend()`, `GetWeeklySpend()`, `GetTodaySpendByRig()`
+
+---
+
+#### P0.2: Real-Time Cost Accumulator
+
+**Problem**: Costs are only recorded at session end (Stop hook). A long-running session's spend is invisible until it terminates.
+
+**Solution**: Periodic in-flight cost sampling.
+
+**Implementation**:
+
+1. Add a `PreCompact` hook enhancement: alongside `gt prime --hook`, run `gt costs snapshot` which:
+   - Reads the current session's transcript
+   - Computes running cost
+   - Writes to an in-memory or file-based accumulator (`~/.gt/costs-live.json`)
+   - Checks against spending limits
+
+2. Add `gt costs live` command:
+   - Scans all active tmux sessions
+   - For each, reads transcript and computes current spend
+   - Displays real-time table:
+     ```
+     AGENT          RIG        MODEL       SESSION $   TODAY $
+     polecat/Toast  gastown    sonnet-4    $0.42       $3.18
+     witness        gastown    haiku-3.5   $0.08       $1.24
+     refinery       gastown    sonnet-4    $0.15       $2.76
+     deacon         —          haiku-3.5   $0.03       $0.89
+     TOTAL                                 $0.68       $8.07
+     ```
+
+3. Feed integration: add cost column to `gt feed` agent tree panel
+
+**Files to modify**:
+- `internal/cmd/costs.go` — add `live` and `snapshot` subcommands
+- `internal/cmd/feed.go` — add cost column to agent tree
+- `internal/web/api.go` — add `/api/costs/live` endpoint
+
+**Effort**: Medium (2-3 days)
+
+---
+
+#### P0.3: Configurable Model Pricing Table
+
+**Problem**: Model pricing is hardcoded in `costs.go:222-238`. Users on different plans, using custom models, or after Anthropic price changes must modify source code.
+
+**Solution**: Move pricing to configuration.
+
+**Implementation**:
+
+1. Add `model_pricing` to `TownSettings`:
+```json
+{
+  "model_pricing": {
+    "claude-opus-4-5-20251101": { "input": 15.0, "output": 75.0 },
+    "claude-sonnet-4-20250514": { "input": 3.0, "output": 15.0 },
+    "claude-3-5-haiku-20241022": { "input": 1.0, "output": 5.0 }
+  }
+}
+```
+
+2. Fall back to hardcoded defaults when config is missing
+3. Add `gt config pricing` command to view/update pricing
+
+**Files to modify**:
+- `internal/config/types.go` — add `ModelPricing` map
+- `internal/cmd/costs.go` — load pricing from config with hardcoded fallback
+
+**Effort**: Low (half day)
+
+---
+
+### P1: Observability (High — enables informed decisions)
+
+#### P1.1: Token-Level Analytics
+
+**Problem**: The system tracks total cost but not token breakdown by category (input/output/cache-read/cache-create). Users can't tell if prompt caching is working or if templates are too large.
+
+**Solution**: Enhance cost recording with token-level detail.
+
+**Implementation**:
+
+1. Extend `CostEntry` struct to include token breakdown:
+```go
+type CostEntry struct {
+    // ... existing fields ...
+    InputTokens              int     `json:"input_tokens"`
+    OutputTokens             int     `json:"output_tokens"`
+    CacheReadInputTokens     int     `json:"cache_read_input_tokens"`
+    CacheCreationInputTokens int     `json:"cache_creation_input_tokens"`
+    CacheHitRate             float64 `json:"cache_hit_rate"`
+    Model                    string  `json:"model"`
+}
+```
+
+2. Add `gt costs analyze` command:
+   - Shows cache hit rate per agent role
+   - Identifies roles with low cache utilization
+   - Shows input/output token ratio (high output ratio = expensive generation)
+   - Compares roles against cost tier expectations
+
+3. Dashboard widget: token breakdown pie chart per role
+
+**Files to modify**:
+- `internal/cmd/costs.go` — extend `CostEntry`, add `analyze` subcommand
+- `internal/web/api.go` — add `/api/costs/analyze` endpoint
+
+**Effort**: Medium (1-2 days)
+
+---
+
+#### P1.2: Cost-Per-Convoy Attribution
+
+**Problem**: You can see total spend by role/rig but not how much a specific feature or bug fix cost.
+
+**Solution**: Link cost entries to convoys for work-level attribution.
+
+**Implementation**:
+
+1. When `gt costs record` runs, resolve the session's active convoy (from hooked bead → convoy association)
+2. Add `convoy_id` field to `CostEntry`
+3. Add `gt convoy costs <id>` command showing:
+   ```
+   CONVOY: gt-cv-a1b2c — "Implement auth system"
+   STATUS: in_progress (3/5 beads closed)
+
+   COST BREAKDOWN:
+   Bead        Agent          Sessions  Cost
+   gt-a1b2c    polecat/Toast  3         $2.14
+   gt-d3e4f    polecat/Shadow 2         $1.88
+   gt-g5h6i    (unstarted)    —         —
+   TOTAL                      5         $4.02
+   ```
+
+4. Add convoy cost to `gt convoy status` output
+
+**Files to modify**:
+- `internal/cmd/costs.go` — add convoy_id resolution
+- `internal/convoy/operations.go` — add cost aggregation query
+- `internal/cmd/convoy.go` — add cost display
+
+**Effort**: Medium (1-2 days)
+
+---
+
+#### P1.3: Predictive Spend Alerts
+
+**Problem**: Operators discover overspend after the fact.
+
+**Solution**: Proactive alerts based on burn rate.
+
+**Implementation**:
+
+1. Add burn-rate calculation to `gt costs live`:
+   - Sample cost accumulation over last 15 minutes
+   - Extrapolate daily total
+   - Compare against daily limit
+
+2. When projected spend exceeds `warning_threshold_pct`:
+   - Send mail to mayor: "Projected daily spend: $47.20 (94% of $50 limit)"
+   - Log to events feed
+   - Optionally send OS notification via `notify-send` or macOS `osascript`
+
+3. Add `gt costs forecast` command showing:
+   ```
+   Current burn rate: $3.42/hour
+   Today so far: $18.76
+   Projected today: $41.04
+   Daily limit: $50.00
+   Status: ON PACE (82% of limit)
+   ```
+
+**Files to modify**:
+- `internal/cmd/costs.go` — add forecast logic
+- `internal/cmd/mail.go` — add system alert mail type
+
+**Effort**: Medium (1-2 days)
+
+---
+
+#### P1.4: Enhanced Feed Dashboard
+
+**Problem**: The feed TUI is powerful but lacks cost visibility and model-level detail.
+
+**Solution**: Augment the feed with cost and efficiency metrics.
+
+**Implementation**:
+
+1. Add "efficiency panel" to feed TUI (toggle with `e` key):
+   ```
+   ┌─ EFFICIENCY ──────────────────────────────────┐
+   │ Burn Rate: $3.42/hr  Today: $18.76/$50.00     │
+   │ Cache Hit: 73%  Avg Session: $0.34             │
+   │ Polecats: 3 active, 2 idle (consider scaling)  │
+   │ Refinery: 2 MRs queued, batch size 3/5         │
+   └────────────────────────────────────────────────┘
+   ```
+
+2. Add cost annotations to event stream:
+   - `✓ gt-abc12 closed by Toast ($0.42, 3 sessions)`
+   - `⚙ Refinery batch: 4 MRs, gates passed ($0.18)`
+   - `🔥 GUPP violation: Shadow hooked 45m ($1.12 wasted?)`
+
+3. Add `--cost-mode` flag to `gt feed` for cost-focused view
+
+**Files to modify**:
+- `internal/cmd/feed.go` — add efficiency panel, cost annotations
+- `internal/cmd/costs.go` — expose live cost data for feed consumption
+
+**Effort**: Medium (2-3 days)
+
+---
+
+### P2: Cost Efficiency Optimizations (High — directly reduces spend)
+
+#### P2.1: Template Deduplication and Compression
+
+**Problem**: Role templates contain significant redundancy. ~1,200-1,500 tokens wasted per session startup from repeated content across templates.
+
+**Current template sizes**:
+- Polecat: ~3,000 tokens (8,892 bytes) — "run `gt done`" repeated 7+ times
+- Witness: ~2,100 tokens (6,278 bytes) — overlapping Dolt health, command reference
+- Town root: ~920 tokens (2,742 bytes) — duplicated Dolt guidance
+
+**Solution**: Extract shared content into referenced documents and trim redundancy.
+
+**Implementation**:
+
+1. Create shared reference documents:
+   - `docs/shared/dolt-health.md` — single source for Dolt operational awareness (saves ~400 bytes across 3 templates)
+   - `docs/shared/command-quick-ref.md` — unified command reference (saves ~400 bytes across 2 templates)
+
+2. Deduplicate within templates:
+   - Polecat: consolidate 7 "run `gt done`" mentions to 2 (saves ~200 bytes)
+   - Witness: merge redundant "don't auto-nuke" warnings (saves ~150 bytes)
+
+3. Conditional template sections:
+   - Only inject Dolt health guidance when Dolt is the active store
+   - Only inject refinery-related guidance to roles that interact with refinery
+
+**Estimated savings**: ~1,200-1,500 tokens per session × N sessions/day = significant over time
+
+**Files to modify**:
+- `templates/polecat-CLAUDE.md`
+- `templates/witness-CLAUDE.md`
+- `internal/templates/townroot/claude.md`
+- New: `docs/shared/dolt-health.md`, `docs/shared/command-quick-ref.md`
+
+**Effort**: Low (1 day)
+
+---
+
+#### P2.2: Intelligent Patrol Frequency Scaling
+
+**Problem**: Patrol agents (deacon, witness, refinery) run on fixed or slowly-backing-off intervals regardless of workload. An idle town with no active polecats still runs full patrol cycles consuming credits.
+
+**Current behavior** (from mol-deacon-patrol):
+- Heartbeat every cycle
+- 60s-5m backoff between patrol loops
+- Full 28-step patrol molecule regardless of activity
+
+**Solution**: Activity-proportional patrol scaling.
+
+**Implementation**:
+
+1. Add `patrol_scaling` to TownSettings:
+```json
+{
+  "patrol_scaling": {
+    "mode": "adaptive",
+    "idle_interval_minutes": 15,
+    "active_interval_minutes": 1,
+    "idle_threshold_minutes": 30,
+    "max_interval_minutes": 60,
+    "patrol_budget_usd_per_hour": 1.00
+  }
+}
+```
+
+2. Modify deacon patrol molecule to check activity level:
+   - If no polecats active and no queued work: use `idle_interval`
+   - If polecats active: use `active_interval`
+   - If `patrol_budget` is set: calculate max patrol frequency to stay within budget
+
+3. Add "patrol cost" tracking:
+   - Each patrol cycle costs ~$0.02-0.10 depending on model
+   - Track patrol-only costs separately from work costs
+   - Show in `gt spending` output
+
+4. Add `gt patrol pause` / `gt patrol resume` for manual control
+
+**Files to modify**:
+- `internal/config/types.go` — add `PatrolScaling` struct
+- `internal/deacon/heartbeat.go` — activity-aware interval calculation
+- Formula files: `mol-deacon-patrol.formula.toml`, `mol-witness-patrol.formula.toml`
+
+**Effort**: Medium (2-3 days)
+
+---
+
+#### P2.3: Idle Agent Auto-Suspension
+
+**Problem**: Idle polecats keep their tmux sessions alive. While they don't consume API credits when idle, they consume system resources and—more importantly—get re-primed on any nudge, which costs tokens.
+
+**Solution**: Auto-suspend idle agents after a configurable timeout.
+
+**Implementation**:
+
+1. Add to TownSettings:
+```json
+{
+  "idle_management": {
+    "auto_suspend_after_minutes": 30,
+    "auto_remove_after_minutes": 240,
+    "preserve_sandbox": true,
+    "exclude_roles": ["mayor", "crew"]
+  }
+}
+```
+
+2. Deacon patrol checks idle polecats:
+   - If idle > `auto_suspend_after_minutes`: kill tmux session (preserves worktree)
+   - If idle > `auto_remove_after_minutes` and no queued work: clean up worktree
+   - Suspended polecats are instantly reusable (cheaper than fresh spawn)
+
+3. Add `gt agents idle` command to see idle agents and their cost of reactivation
+
+**Current state**: `DogIdleSessionTimeout` (1h) and `DogIdleRemoveTimeout` (4h) exist in DaemonThresholds but only apply to "dog" agents. Extend to polecats.
+
+**Files to modify**:
+- `internal/config/types.go` — add `IdleManagement` struct
+- `internal/polecat/manager.go` — idle detection and suspension
+- Deacon patrol formula — add idle check step
+
+**Effort**: Low-Medium (1-2 days)
+
+---
+
+#### P2.4: Smart Context Handoff
+
+**Problem**: When context fills and `gt handoff --cycle` runs, the new session receives a full re-prime (~3,000 tokens for polecats). The handoff state itself is another ~500-1,000 tokens of mail. Combined, this is ~4,000 tokens every time context fills.
+
+**Solution**: Tiered context injection based on handoff reason.
+
+**Implementation**:
+
+1. Distinguish handoff types:
+   - **Compaction handoff**: Claude Code triggered PreCompact → minimal re-prime (skip sections agent already knows)
+   - **Voluntary handoff**: Agent called `gt handoff --cycle` → medium re-prime (refresh state, skip unchanging role docs)
+   - **Cold start**: Fresh session → full prime
+
+2. Add `gt prime --compact` mode (already partially exists):
+   - Skip role template (already in compressed memory)
+   - Skip Dolt health guidance (already known)
+   - Only inject: current hook state, mail, molecule progress
+
+3. Track "sessions since cold start" to determine when full re-prime is needed vs. incremental
+
+**Estimated savings**: 1,500-2,000 tokens per handoff × multiple handoffs per work item
+
+**Files to modify**:
+- `internal/cmd/prime.go` — enhance compact mode
+- `internal/cmd/handoff.go` — pass handoff type to prime
+
+**Effort**: Low-Medium (1-2 days)
+
+---
+
+#### P2.5: Batch Work Coalescing
+
+**Problem**: When multiple beads are slung to the same rig, each spawns a separate polecat with full setup overhead (session creation, prime, branch setup). For small tasks, the overhead can exceed the work.
+
+**Solution**: Allow coalescing multiple small tasks into a single polecat session.
+
+**Implementation**:
+
+1. Add task complexity estimation:
+   - Single-file changes: "small"
+   - Multi-file, single-module: "medium"
+   - Cross-module: "large"
+   - (Estimation by mayor or human at sling time via `--size small`)
+
+2. Add `--coalesce` flag to `gt sling`:
+   - Groups small tasks for the same rig
+   - Single polecat works through them sequentially
+   - One session setup, one branch per task, sequential implementation
+
+3. Add to TownSettings:
+```json
+{
+  "coalescing": {
+    "enabled": true,
+    "max_tasks_per_session": 5,
+    "eligible_sizes": ["small"],
+    "cooldown_between_tasks_seconds": 10
+  }
+}
+```
+
+**Estimated savings**: For batches of 5 small tasks: ~12,000 tokens saved (4 avoided session setups × 3,000 tokens each)
+
+**Files to modify**:
+- `internal/cmd/sling.go` — add coalescing logic
+- `internal/polecat/manager.go` — multi-task session support
+- `internal/config/types.go` — add `Coalescing` struct
+
+**Effort**: High (3-5 days)
+
+---
+
+### P3: User Control & Customization (Medium — improves operator experience)
+
+#### P3.1: Per-Rig Configuration Overrides
+
+**Problem**: All rigs share town-level settings. A rig with a large test suite needs different timeouts and cost tiers than a rig with fast unit tests.
+
+**Solution**: Per-rig settings overrides.
+
+**Implementation**:
+
+1. Support `{rig}/settings/config.json` with same schema as town settings
+2. Merge strategy: rig settings override town settings (deep merge)
+3. Add `gt config rig <rig> set <key> <value>` command
+4. Key per-rig overrides:
+   - `cost_tier`: Use budget tier for low-priority rigs
+   - `max_polecats`: Limit concurrency per rig
+   - `quality_gates`: Custom test/lint commands per rig
+   - `spending_limits.per_rig_daily_limit_usd`: Different budgets per project
+
+**Files to modify**:
+- `internal/config/loader.go` — add rig-level config loading
+- `internal/config/types.go` — add merge logic
+- New: `internal/cmd/config_rig.go` — rig configuration commands
+
+**Effort**: Medium (2-3 days)
+
+---
+
+#### P3.2: Custom Quality Gates
+
+**Problem**: Quality gates (test, lint, build) are defined in formula TOML files and not easily customizable per-rig. Users must modify formulas or rely on setup_command/test_command fields.
+
+**Solution**: First-class quality gate configuration.
+
+**Implementation**:
+
+1. Add to per-rig settings:
+```json
+{
+  "quality_gates": {
+    "pre_commit": ["npm run lint", "npm run typecheck"],
+    "pre_merge": ["npm run test -- --coverage", "npm run build"],
+    "post_merge": ["npm run e2e"],
+    "timeout_seconds": 300,
+    "retry_on_flaky": true,
+    "flaky_retry_count": 1
+  }
+}
+```
+
+2. Refinery reads gate config from rig settings instead of hardcoded formula steps
+3. Polecats use `pre_commit` gates for self-review step
+4. Add `gt gates run <gate-name>` for manual gate execution
+5. Gate results tracked in beads for cost attribution
+
+**Files to modify**:
+- `internal/config/types.go` — add `QualityGates` struct
+- `internal/refinery/batch.go` — read gates from config
+- Formula files — parameterize gate steps
+
+**Effort**: Medium (2-3 days)
+
+---
+
+#### P3.3: User-Editable Molecule Templates
+
+**Problem**: Molecule formulas (TOML files) are versioned in the codebase and compiled into the binary. Users can't customize patrol behavior, work steps, or add custom steps without modifying source.
+
+**Solution**: User-overridable formula search path.
+
+**Implementation**:
+
+1. Formula resolution order:
+   - `{rig}/formulas/` — rig-specific overrides
+   - `{town}/formulas/` — town-level overrides
+   - Built-in formulas — compiled defaults
+
+2. Add `gt formula list` — show all formulas with source location
+3. Add `gt formula export <name>` — export built-in formula to town/rig for editing
+4. Add `gt formula validate <path>` — validate custom formula syntax
+
+5. Example use case: User modifies `mol-polecat-work` to add a "security review" step:
+```toml
+[[steps]]
+id = "security-review"
+title = "Security Review"
+description = "Run SAST tools and check for OWASP top 10"
+needs = ["implement"]
+```
+
+**Files to modify**:
+- `internal/formula/` — add search path resolution
+- New: `internal/cmd/formula.go` — formula management commands
+
+**Effort**: Medium (2-3 days)
+
+---
+
+#### P3.4: Scheduling Policies
+
+**Problem**: `scheduler.max_polecats` is the only scheduling control. No support for priority queues, time-based scheduling, or resource-aware dispatch.
+
+**Solution**: Configurable scheduling policies.
+
+**Implementation**:
+
+1. Add to TownSettings:
+```json
+{
+  "scheduler": {
+    "max_polecats": 4,
+    "max_polecats_per_rig": 2,
+    "priority_queue": true,
+    "work_hours": {
+      "enabled": false,
+      "start": "09:00",
+      "end": "18:00",
+      "timezone": "America/Los_Angeles",
+      "allow_urgent_outside_hours": true
+    },
+    "backpressure": {
+      "enabled": true,
+      "queue_depth_warning": 10,
+      "queue_depth_limit": 20
+    }
+  }
+}
+```
+
+2. Priority queue: beads with `priority: critical` dispatch before `priority: normal`
+3. Work hours: non-urgent work deferred outside hours (saves overnight credits)
+4. Backpressure: when queue exceeds limit, reject new slings with warning
+5. Add `gt queue` command to view/manage dispatch queue
+
+**Files to modify**:
+- `internal/config/types.go` — extend `Scheduler` struct
+- `internal/cmd/sling.go` — add scheduling checks
+- New: `internal/cmd/queue.go` — queue management
+
+**Effort**: High (3-5 days)
+
+---
+
+#### P3.5: Role Template Customization
+
+**Problem**: Role templates (polecat-CLAUDE.md, witness-CLAUDE.md) are compiled into the binary. Users can't adjust agent instructions without rebuilding.
+
+**Solution**: User-overridable template search path (same pattern as P3.3).
+
+**Implementation**:
+
+1. Template resolution order:
+   - `{rig}/templates/roles/` — rig-specific
+   - `{town}/templates/roles/` — town-level
+   - Built-in templates
+
+2. Add `gt template export <role>` — export built-in template for editing
+3. Add `gt template diff <role>` — show differences from built-in
+4. Template variables available: `{{.RigName}}`, `{{.TownName}}`, `{{.Agent}}`, `{{.CostTier}}`
+
+**Files to modify**:
+- `internal/templates/` — add search path resolution
+- `internal/cmd/prime.go` — use resolved template path
+
+**Effort**: Low-Medium (1-2 days)
+
+---
+
+### P4: Architectural Efficiency (Medium — reduces systemic waste)
+
+#### P4.1: Prime Hook Propagation Race Fix
+
+**Problem**: In `prime.go:454-472`, polecats retry 3 times with 2-second delays waiting for hook bead propagation. This adds 4-6 seconds of latency to every polecat session start and occasionally fails.
+
+**Solution**: Replace polling with event-driven hook detection.
+
+**Implementation**:
+
+1. Option A — Dolt notification: Use Dolt's `CALL dolt_log()` to check for recent writes
+2. Option B — File-based signal: Write a `.hook-ready` file in polecat sandbox when `gt sling` completes assignment, `gt prime` checks file instead of polling Dolt
+3. Option C — Reduce retry delay: Use exponential backoff starting at 200ms (200ms, 400ms, 800ms, 1600ms = 3s total vs current 6s)
+
+**Recommended**: Option B (simplest, most reliable). Option C as immediate quick win.
+
+**Files to modify**:
+- `internal/cmd/prime.go` — file-based hook detection
+- `internal/cmd/sling.go` — write hook signal file
+
+**Effort**: Low (half day)
+
+---
+
+#### P4.2: Pool Reconciliation Optimization
+
+**Problem**: `polecat/manager.go:reconcilePoolInternal()` scans the full polecats directory and all active tmux sessions on every name allocation. O(n) for n polecats.
+
+**Solution**: Cache pool state with invalidation.
+
+**Implementation**:
+
+1. Maintain in-memory pool state (already partially exists via `pending` markers)
+2. Invalidate on spawn/remove events only (not on every query)
+3. Add `--force-reconcile` flag for manual cache bust
+4. For batch slings, reconcile once before the batch, not per-allocation
+
+**Files to modify**:
+- `internal/polecat/manager.go` — add pool state cache
+
+**Effort**: Low-Medium (1 day)
+
+---
+
+#### P4.3: Dolt Manifest Contention Mitigation
+
+**Problem**: Batch slinging with concurrent polecat spawns causes Dolt "read-only" errors from manifest contention. Currently mitigated via `BD_DOLT_AUTO_COMMIT=off` which is a blunt instrument.
+
+**Solution**: Serialized write queue for Dolt operations during batch spawning.
+
+**Implementation**:
+
+1. Add a Dolt write serializer for batch operations:
+   - Queue writes during batch sling
+   - Execute sequentially with configurable concurrency (1-3)
+   - Retry individual failures without blocking batch
+
+2. Add to Operational config:
+```json
+{
+  "dolt": {
+    "max_concurrent_writes": 2,
+    "write_queue_timeout_seconds": 30
+  }
+}
+```
+
+**Files to modify**:
+- `internal/polecat/manager.go` — use write queue
+- `internal/config/types.go` — extend Dolt thresholds
+
+**Effort**: Medium (2-3 days)
+
+---
+
+#### P4.4: Merge Settings Unification
+
+**Problem**: Interactive and autonomous Claude settings files are 95% identical. The only difference is SessionStart hook (autonomous adds `gt mail check --inject`). This means maintenance burden and divergence risk.
+
+**Solution**: Single base config with role-type overlay.
+
+**Implementation**:
+
+1. Create `settings-base.json` with all shared hooks
+2. Role-type overlay applied at install time:
+   - Autonomous: append `gt mail check --inject` to SessionStart
+   - Interactive: use base SessionStart as-is
+3. Reduce from 2 files to 1 base + programmatic overlay
+
+**Files to modify**:
+- `internal/claude/config/` — merge to single base
+- `internal/runtime/runtime.go` — apply overlay at install time
+
+**Effort**: Low (half day)
+
+---
+
+## Implementation Roadmap
+
+### Phase 1: Cost Safety Net (Week 1-2)
+| Item | Priority | Effort | Impact |
+|------|----------|--------|--------|
+| P0.1 Spending Limits & Kill Switch | P0 | 2-3 days | Prevents runaway billing |
+| P0.2 Real-Time Cost Accumulator | P0 | 2-3 days | Live visibility into spend |
+| P0.3 Configurable Model Pricing | P0 | 0.5 days | Accuracy for non-standard plans |
+| P2.1 Template Deduplication | P2 | 1 day | ~1,500 tokens/session saved |
+| P4.4 Settings Unification | P4 | 0.5 days | Maintenance improvement |
+
+**Phase 1 Total**: ~7-8 days
+**Expected savings**: 10-20% cost reduction from template optimization + prevents all runaway scenarios
+
+### Phase 2: Observability & Efficiency (Week 3-4)
+| Item | Priority | Effort | Impact |
+|------|----------|--------|--------|
+| P1.1 Token-Level Analytics | P1 | 1-2 days | Cache optimization insights |
+| P1.2 Cost-Per-Convoy Attribution | P1 | 1-2 days | Work-level cost visibility |
+| P1.3 Predictive Spend Alerts | P1 | 1-2 days | Proactive cost management |
+| P2.2 Intelligent Patrol Scaling | P2 | 2-3 days | 30-60% patrol cost reduction |
+| P2.3 Idle Agent Auto-Suspension | P2 | 1-2 days | Reduces wasted re-primes |
+| P2.4 Smart Context Handoff | P2 | 1-2 days | ~2,000 tokens/handoff saved |
+
+**Phase 2 Total**: ~8-12 days
+**Expected savings**: Additional 20-40% cost reduction from patrol scaling + handoff optimization
+
+### Phase 3: Customization & Control (Week 5-7)
+| Item | Priority | Effort | Impact |
+|------|----------|--------|--------|
+| P1.4 Enhanced Feed Dashboard | P1 | 2-3 days | Unified cost + activity view |
+| P3.1 Per-Rig Configuration | P3 | 2-3 days | Granular control |
+| P3.2 Custom Quality Gates | P3 | 2-3 days | Per-project gates |
+| P3.3 User-Editable Molecules | P3 | 2-3 days | Workflow customization |
+| P3.4 Scheduling Policies | P3 | 3-5 days | Work-hours, priorities |
+| P3.5 Role Template Customization | P3 | 1-2 days | Agent behavior tuning |
+
+**Phase 3 Total**: ~13-19 days
+
+### Phase 4: Architectural Hardening (Week 8)
+| Item | Priority | Effort | Impact |
+|------|----------|--------|--------|
+| P4.1 Prime Hook Race Fix | P4 | 0.5 days | 4-6s latency eliminated |
+| P4.2 Pool Reconciliation Cache | P4 | 1 day | O(1) name allocation |
+| P4.3 Dolt Contention Mitigation | P4 | 2-3 days | Reliable batch spawning |
+| P2.5 Batch Work Coalescing | P2 | 3-5 days | Major savings for small tasks |
+
+**Phase 4 Total**: ~7-10 days
+
+---
+
+## Success Metrics
+
+| Metric | Current Baseline | Phase 1 Target | Phase 2 Target | Phase 4 Target |
+|--------|-----------------|----------------|----------------|----------------|
+| Daily spend visibility | Post-hoc only | Real-time | Predictive | Predictive + attributed |
+| Spending limit enforcement | None | Hard limits | Smart limits | Budget-aware scheduling |
+| Tokens per session startup | ~3,000 | ~2,000 | ~1,500 | ~1,500 |
+| Patrol cost (idle town) | ~$2-5/hour | ~$2-5/hour | ~$0.50-1/hour | ~$0.25-0.50/hour |
+| Patrol cost (active town) | ~$2-5/hour | ~$2-5/hour | ~$2-5/hour | ~$2-5/hour |
+| Handoff token overhead | ~4,000 | ~3,000 | ~2,000 | ~2,000 |
+| Session start latency | 4-6s (hook race) | 4-6s | 4-6s | <1s |
+| User-configurable knobs | ~50 | ~55 | ~70 | ~85 |
+| Per-rig configuration | None | None | Partial | Full |
+
+---
+
+## Risks and Mitigations
+
+| Risk | Likelihood | Impact | Mitigation |
+|------|-----------|--------|------------|
+| Kill switch accidentally triggered by false cost reading | Medium | High — stops all work | Add confirmation prompt; `warn_only` as default action; require `--force` for `kill_all` |
+| Template reduction breaks agent behavior | Low | Medium | A/B test with subset of agents; keep full templates as fallback |
+| Patrol scaling too aggressive — misses stuck agents | Medium | Medium | Minimum patrol frequency floor; stuck-agent detection as separate high-priority check |
+| Per-rig config complexity explosion | Low | Low | Sensible defaults; `gt config validate` command |
+| Dolt write queue adds latency to batch spawns | Low | Low | Configurable concurrency; bypass for single-sling operations |
+
+---
+
+## Dependencies
+
+- **Beads SDK**: Token-level analytics (P1.1) requires transcript parsing — already implemented, needs extension
+- **Claude Code hooks**: Spending limit enforcement (P0.1) relies on Stop hook reliability
+- **Dolt server**: Cost recording requires Dolt availability — should fail open (record to file, sync later)
+- **tmux**: All session management depends on tmux — existing dependency, no new risk
+
+---
+
+## Non-Goals
+
+- **Direct Anthropic API integration**: City17's architecture delegates all LLM calls to Claude Code. This PRD does not propose bypassing Claude Code for direct API access.
+- **Multi-provider cost normalization**: While City17 supports multiple agent runtimes (Gemini, Codex, etc.), this PRD focuses on Claude cost optimization. Other providers can follow the same patterns later.
+- **Automatic model selection**: Choosing the optimal model per-task (e.g., haiku for simple fixes, opus for complex architecture) is a future consideration. This PRD provides the configuration knobs; model selection intelligence is a separate effort.
+- **UI redesign**: The web dashboard and feed TUI improvements are incremental. A full dashboard redesign is out of scope.

@@ -1054,7 +1054,86 @@ func runCostsRecord(cmd *cobra.Command, args []string) error {
 		fmt.Println()
 	}
 
+	// Check spending limits after recording
+	checkAndEnforceSpendingLimits()
+
 	return nil
+}
+
+// checkAndEnforceSpendingLimits checks if spending limits have been exceeded
+// and takes the configured action. Called after each cost record.
+func checkAndEnforceSpendingLimits() {
+	exceeded, action, err := CheckSpendingLimits()
+	if err != nil || !exceeded {
+		return
+	}
+
+	total, _ := GetTodaySpend()
+	switch action {
+	case "warn_only":
+		fmt.Fprintf(os.Stderr, "\n%s Spending limit exceeded (today: $%.2f)\n",
+			style.Warning.Render("⚠ WARNING:"), total)
+	case "pause_autonomous":
+		fmt.Fprintf(os.Stderr, "\n%s Spending limit exceeded (today: $%.2f) — killing autonomous agents\n",
+			style.Error.Render("⛔ LIMIT:"), total)
+		enforceKillswitch(false, false)
+	case "pause_all":
+		fmt.Fprintf(os.Stderr, "\n%s Spending limit exceeded (today: $%.2f) — killing all agents except mayor\n",
+			style.Error.Render("⛔ LIMIT:"), total)
+		enforceKillswitch(true, false)
+	case "kill_all":
+		fmt.Fprintf(os.Stderr, "\n%s Spending limit exceeded (today: $%.2f) — killing all agents\n",
+			style.Error.Render("⛔ LIMIT:"), total)
+		enforceKillswitch(false, true)
+	}
+}
+
+// enforceKillswitch kills agents based on the configured action.
+// This is the programmatic equivalent of `gt killswitch`.
+func enforceKillswitch(killAll, killForce bool) {
+	t := tmux.NewTmux()
+	sessions, err := t.ListSessions()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "  killswitch: failed to list sessions: %v\n", err)
+		return
+	}
+
+	killed := 0
+	for _, sess := range sessions {
+		if !session.IsKnownSession(sess) {
+			continue
+		}
+
+		identity, parseErr := session.ParseSessionName(sess)
+		if parseErr != nil {
+			continue
+		}
+
+		role := string(identity.Role)
+
+		if killForce {
+			// Kill everything
+		} else if killAll {
+			if role == constants.RoleMayor {
+				continue // Preserve mayor
+			}
+		} else {
+			// Default: autonomous only
+			if !autonomousRoles[role] {
+				continue
+			}
+		}
+
+		if err := t.KillSessionWithProcesses(sess); err != nil {
+			fmt.Fprintf(os.Stderr, "  killswitch: failed to kill %s: %v\n", sess, err)
+		} else {
+			killed++
+			fmt.Fprintf(os.Stderr, "  killed: %s (%s)\n", sess, role)
+		}
+	}
+	if killed > 0 {
+		fmt.Fprintf(os.Stderr, "  killswitch: killed %d agent(s)\n", killed)
+	}
 }
 
 // deriveSessionName derives the tmux session name from GT_* environment variables.

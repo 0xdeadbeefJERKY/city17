@@ -360,6 +360,17 @@ func (s *SpawnedPolecatInfo) StartSession() (string, error) {
 		return s.Pane, nil
 	}
 
+	// Check global spending limits before spawning a new polecat session.
+	// This prevents new work from starting when daily/weekly limits are exceeded.
+	if exceeded, action, _ := CheckSpendingLimits(); exceeded {
+		return "", fmt.Errorf("spending limit exceeded (action: %s) — not spawning new polecat session", action)
+	}
+
+	// Check per-rig spending limits for this specific rig.
+	if exceeded, action, _ := CheckRigSpendingLimits(s.RigName); exceeded {
+		return "", fmt.Errorf("per-rig spending limit exceeded for %s (action: %s) — not spawning new polecat session", s.RigName, action)
+	}
+
 	townRoot, err := workspace.FindFromCwdOrError()
 	if err != nil {
 		return "", fmt.Errorf("not in a Gas Town workspace: %w", err)

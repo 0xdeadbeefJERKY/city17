@@ -1,0 +1,18 @@
+2026-03-07: P0.1 Spending Limits & Kill Switch — COMPLETED
+  - SpendingLimitsConfig struct added to internal/config/types.go
+    (daily/weekly/per-rig/per-convoy limits, warning threshold, action-on-limit)
+  - New command: gt spending (internal/cmd/spending.go)
+    Flags: --remaining, --forecast, --json
+    Shows today's spend, breakdown by role/rig, budget status
+  - New command: gt killswitch (internal/cmd/killswitch.go)
+    Flags: --all, --force, --thaw
+    Emergency shutdown of autonomous agents with spending status display
+  - Limit enforcement in costs.go:checkAndEnforceSpendingLimits()
+    Called on every session Stop hook; actions: warn_only, pause_autonomous, pause_all, kill_all
+  - Pre-spawn limit checking in polecat_spawn.go:StartSession()
+    Blocks new polecat sessions when daily/weekly/per-rig limits exceeded
+  - Helper functions: CheckSpendingLimits(), CheckRigSpendingLimits(),
+    GetTodaySpend(), GetWeeklySpend(), GetTodaySpendByRig(), FormatSpendWarning()
+  - Bug fix: added missing closing brace in enforceKillswitch() function
+  - Note: Go not installed on this machine; verified correctness via manual code review
+    (all imports, cross-references, and function signatures validated)

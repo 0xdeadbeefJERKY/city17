@@ -96,6 +96,47 @@ type TownSettings struct {
 	// These were previously hardcoded as Go constants throughout the codebase.
 	// All values are optional — omitted values use compiled-in defaults.
 	Operational *OperationalConfig `json:"operational,omitempty"`
+
+	// SpendingLimits configures cost guardrails to prevent runaway billing.
+	// When limits are reached, the configured action is taken automatically.
+	SpendingLimits *SpendingLimitsConfig `json:"spending_limits,omitempty"`
+}
+
+// SpendingLimitsConfig configures hierarchical spending limits with automatic enforcement.
+type SpendingLimitsConfig struct {
+	// DailyLimitUSD is the maximum allowed daily spend across all agents.
+	// 0 means no limit. Default: 0 (disabled).
+	DailyLimitUSD float64 `json:"daily_limit_usd,omitempty"`
+
+	// WeeklyLimitUSD is the maximum allowed weekly spend across all agents.
+	// 0 means no limit. Default: 0 (disabled).
+	WeeklyLimitUSD float64 `json:"weekly_limit_usd,omitempty"`
+
+	// PerRigDailyLimitUSD is the maximum daily spend per individual rig.
+	// 0 means no limit. Default: 0 (disabled).
+	PerRigDailyLimitUSD float64 `json:"per_rig_daily_limit_usd,omitempty"`
+
+	// PerConvoyLimitUSD is the maximum spend per convoy (feature/task).
+	// 0 means no limit. Default: 0 (disabled).
+	PerConvoyLimitUSD float64 `json:"per_convoy_limit_usd,omitempty"`
+
+	// WarningThresholdPct is the percentage of a limit at which a warning is emitted.
+	// Default: 80.
+	WarningThresholdPct int `json:"warning_threshold_pct,omitempty"`
+
+	// ActionOnLimit defines what happens when a spending limit is breached.
+	// Values: "pause_autonomous", "pause_all", "warn_only", "kill_all".
+	// Default: "pause_autonomous".
+	ActionOnLimit string `json:"action_on_limit,omitempty"`
+}
+
+// DefaultSpendingLimitsConfig returns a SpendingLimitsConfig with sensible defaults.
+// All dollar limits default to 0 (disabled) — users must explicitly opt in.
+func DefaultSpendingLimitsConfig() *SpendingLimitsConfig {
+	return &SpendingLimitsConfig{
+		WarningThresholdPct: 80,
+		ActionOnLimit:       "pause_autonomous",
+	}
 }
 
 // NewTownSettings creates a new TownSettings with defaults.

@@ -144,6 +144,8 @@ func (h *APIHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.handleCostsAnalyze(w, r)
 	case path == "/costs/convoy" && r.Method == http.MethodGet:
 		h.handleCostsConvoy(w, r)
+	case path == "/costs/forecast" && r.Method == http.MethodGet:
+		h.handleCostsForecast(w, r)
 	default:
 		http.Error(w, "Not found", http.StatusNotFound)
 	}
@@ -2234,6 +2236,18 @@ func (h *APIHandler) handleCostsAnalyze(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	w.Header().Set("Content-Type", "application/json")
+	w.Write([]byte(output))
+}
+
+// handleCostsForecast returns spend forecast data.
+// GET /api/costs/forecast
+func (h *APIHandler) handleCostsForecast(w http.ResponseWriter, r *http.Request) {
+	output, err := h.runGtCommand(r.Context(), 15*time.Second, []string{"costs", "forecast", "--json"})
+	if err != nil {
+		h.sendError(w, fmt.Sprintf("Failed to get cost forecast: %v", err), http.StatusInternalServerError)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Write([]byte(output))
 }

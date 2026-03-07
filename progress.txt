@@ -107,3 +107,33 @@
     Shells out to `gt costs analyze --json` and passes through JSON response
   - Note: Go not installed on this machine; verified correctness via manual code review
     (all imports, cross-references, function signatures, and type usage validated)
+
+2026-03-07: P1.3 Predictive Spend Alerts — COMPLETED
+  - New command: gt costs forecast (internal/cmd/costs.go)
+    Flags: --json
+    Shows burn rate ($/hour), today's spend (logged + active sessions),
+    projected daily total, daily limit comparison, and status (on_pace/warning/over_limit)
+  - New type: CostForecast struct with BurnRatePerHourUSD, TodaySoFarUSD,
+    ProjectedDailyUSD, DailyLimitUSD, ProjectedPctOfLimit, Status,
+    HoursElapsed, Sessions, ActiveSessions, ActiveSessionCost fields
+  - New exported function: BuildCostForecast() (*CostForecast, error)
+    Calculates burn rate from logged + live session costs over elapsed hours
+    Includes active (in-flight) session costs from collectLiveCosts()
+    Compares projection against configured daily spending limit
+  - Predictive alert system: checkPredictiveAlerts()
+    Called on every `gt costs snapshot` (PreCompact hook)
+    Evaluates forecast against warning_threshold_pct from spending limits config
+    On warning/over_limit: sends mail to mayor with projected spend details
+    On warning/over_limit: sends OS desktop notification (notify-send or osascript)
+  - Alert deduplication: ForecastAlertState in forecast-alert-state.json
+    Tracks date, last alert percentage, and alert count
+    Only re-alerts if projected % increases by 10+ points (avoids spam)
+    Resets automatically on new day
+  - sendOSNotification() — best-effort desktop notification
+    Tries notify-send (Linux) first, falls back to osascript (macOS)
+  - Updated gt costs help text to list forecast and analyze subcommands
+  - Web API: /api/costs/forecast GET endpoint in internal/web/api.go
+    Shells out to `gt costs forecast --json` and passes through JSON response
+  - Registered costsForecastCmd in init() of costs.go
+  - Note: Go not installed on this machine; verified correctness via manual code review
+    (all imports, cross-references, function signatures, and type usage validated)

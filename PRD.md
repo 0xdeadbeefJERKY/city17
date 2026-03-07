@@ -326,11 +326,13 @@ type CostEntry struct {
 
 ---
 
-#### P1.3: Predictive Spend Alerts
+#### P1.3: Predictive Spend Alerts ✅ COMPLETED
 
 **Problem**: Operators discover overspend after the fact.
 
 **Solution**: Proactive alerts based on burn rate.
+
+**Status**: Implemented 2026-03-07. All components delivered:
 
 **Implementation**:
 
@@ -353,9 +355,19 @@ type CostEntry struct {
    Status: ON PACE (82% of limit)
    ```
 
-**Files to modify**:
-- `internal/cmd/costs.go` — add forecast logic
-- `internal/cmd/mail.go` — add system alert mail type
+**Files modified**:
+- `internal/cmd/costs.go` — added `forecast` subcommand, `CostForecast` type, `BuildCostForecast()` exported function, predictive alert system (`checkPredictiveAlerts`, `ForecastAlertState`, `sendOSNotification`), alert deduplication via state file
+- `internal/web/api.go` — added `/api/costs/forecast` GET endpoint
+
+**Delivered**:
+- `gt costs forecast` command with `--json` flag — shows burn rate, today's spend (logged + active sessions), projected daily total, limit comparison, and status
+- `CostForecast` type with burn rate, projected daily, limit percentage, active session cost, and status (on_pace/warning/over_limit)
+- `BuildCostForecast()` exported function — calculates burn rate from logged + live session costs, includes active session spend
+- `checkPredictiveAlerts()` — called on every `gt costs snapshot` (hook-driven), evaluates forecast against warning threshold
+- Alert deduplication via `forecast-alert-state.json` — prevents duplicate alerts within a day, re-alerts only on 10+ percentage point escalation
+- Mail to mayor on warning/over-limit — includes projected spend, burn rate, today's actual spend, and recommended action
+- OS desktop notification via `notify-send` (Linux) or `osascript` (macOS) — best-effort, non-blocking
+- `/api/costs/forecast` GET endpoint for web dashboard integration
 
 **Effort**: Medium (1-2 days)
 

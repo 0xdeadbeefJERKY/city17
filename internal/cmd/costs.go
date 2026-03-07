@@ -47,6 +47,9 @@ var (
 	// Analyze subcommand flags
 	analyzeWeek bool
 	analyzeDays int
+
+	// Forecast subcommand flags
+	forecastJSON bool
 )
 
 var costsCmd = &cobra.Command{
@@ -69,7 +72,9 @@ Examples:
 
 Subcommands:
   gt costs record       # Record session cost to local log file (Stop hook)
-  gt costs digest       # Aggregate log entries into daily digest bead (Deacon patrol)`,
+  gt costs digest       # Aggregate log entries into daily digest bead (Deacon patrol)
+  gt costs forecast     # Projected daily spend at current burn rate
+  gt costs analyze      # Token usage and cache efficiency analysis`,
 	RunE: runCosts,
 }
 
@@ -181,6 +186,10 @@ func init() {
 	costsAnalyzeCmd.Flags().BoolVar(&costsJSON, "json", false, "Output as JSON")
 	costsAnalyzeCmd.Flags().BoolVar(&analyzeWeek, "week", false, "Analyze this week's costs (last 7 days)")
 	costsAnalyzeCmd.Flags().IntVar(&analyzeDays, "days", 1, "Number of days to analyze")
+
+	// Add forecast subcommand
+	costsCmd.AddCommand(costsForecastCmd)
+	costsForecastCmd.Flags().BoolVar(&forecastJSON, "json", false, "Output as JSON")
 }
 
 // SessionCost represents cost info for a single session.
@@ -1889,6 +1898,9 @@ func runCostsSnapshot(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("renaming live costs: %w", err)
 	}
 
+	// Check predictive spend alerts on each snapshot
+	checkPredictiveAlerts()
+
 	return nil
 }
 
@@ -2491,6 +2503,292 @@ func ConvoyCosts(convoyID string, days int) (*ConvoyCostSummary, error) {
 		Sessions:  totalSessions,
 		ByBead:    beadList,
 	}, nil
+}
+
+// --- gt costs forecast ---
+
+var costsForecastCmd = &cobra.Command{
+	Use:   "forecast",
+	Short: "Show projected daily spend based on current burn rate",
+	Long: `Forecast daily spending based on the current burn rate.
+
+Calculates burn rate from today's spend and hours elapsed, then projects
+the daily total. Compares against configured spending limits and shows
+whether you are on pace to hit the limit.
+
+Examples:
+  gt costs forecast         # Show forecast
+  gt costs forecast --json  # Machine-readable output`,
+	RunE: runCostsForecast,
+}
+
+// CostForecast is the JSON output structure for the forecast command.
+type CostForecast struct {
+	BurnRatePerHourUSD  float64 `json:"burn_rate_per_hour_usd"`
+	TodaySoFarUSD       float64 `json:"today_so_far_usd"`
+	ProjectedDailyUSD   float64 `json:"projected_daily_usd"`
+	DailyLimitUSD       float64 `json:"daily_limit_usd,omitempty"`
+	ProjectedPctOfLimit float64 `json:"projected_pct_of_limit,omitempty"`
+	Status              string  `json:"status"` // "on_pace", "warning", "over_limit"
+	HoursElapsed        float64 `json:"hours_elapsed"`
+	Sessions            int     `json:"sessions"`
+	ActiveSessions      int     `json:"active_sessions,omitempty"`
+	ActiveSessionCost   float64 `json:"active_session_cost_usd,omitempty"`
+}
+
+func runCostsForecast(cmd *cobra.Command, args []string) error {
+	forecast, err := BuildCostForecast()
+	if err != nil {
+		return err
+	}
+
+	if forecastJSON {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(forecast)
+	}
+
+	return outputForecastHuman(forecast)
+}
+
+// BuildCostForecast calculates the current burn rate and projected daily spend.
+// Exported for use by the web API and predictive alerts.
+func BuildCostForecast() (*CostForecast, error) {
+	now := time.Now()
+
+	// Get today's logged costs
+	entries, err := querySessionCostEntries(now)
+	if err != nil {
+		return nil, fmt.Errorf("querying costs: %w", err)
+	}
+
+	var totalToday float64
+	for _, e := range entries {
+		totalToday += e.CostUSD
+	}
+
+	// Calculate hours elapsed since start of day
+	startOfDay := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	hoursElapsed := now.Sub(startOfDay).Hours()
+	if hoursElapsed < 0.1 {
+		hoursElapsed = 0.1 // Avoid division by zero early in the day
+	}
+
+	// Include live session costs (not yet recorded)
+	var activeSessionCost float64
+	var activeSessions int
+	snapshot, liveErr := collectLiveCosts()
+	if liveErr == nil && snapshot != nil {
+		activeSessionCost = snapshot.TotalLive
+		activeSessions = len(snapshot.Sessions)
+	}
+
+	// Total effective spend = logged + live
+	effectiveTotal := totalToday + activeSessionCost
+
+	// Calculate burn rate and projection
+	burnRate := effectiveTotal / hoursElapsed
+	projected := burnRate * 24
+
+	forecast := &CostForecast{
+		BurnRatePerHourUSD: burnRate,
+		TodaySoFarUSD:      effectiveTotal,
+		ProjectedDailyUSD:  projected,
+		Status:             "on_pace",
+		HoursElapsed:       hoursElapsed,
+		Sessions:           len(entries),
+		ActiveSessions:     activeSessions,
+		ActiveSessionCost:  activeSessionCost,
+	}
+
+	// Compare against limits
+	limits := loadSpendingLimits()
+	if limits != nil && limits.DailyLimitUSD > 0 {
+		forecast.DailyLimitUSD = limits.DailyLimitUSD
+		forecast.ProjectedPctOfLimit = (projected / limits.DailyLimitUSD) * 100
+
+		warnPct := float64(limits.WarningThresholdPct)
+		if warnPct == 0 {
+			warnPct = 80
+		}
+		if forecast.ProjectedPctOfLimit >= 100 {
+			forecast.Status = "over_limit"
+		} else if forecast.ProjectedPctOfLimit >= warnPct {
+			forecast.Status = "warning"
+		}
+	}
+
+	return forecast, nil
+}
+
+func outputForecastHuman(f *CostForecast) error {
+	fmt.Printf("\n%s Spend Forecast\n\n", style.Bold.Render("$"))
+
+	fmt.Printf("  Current burn rate:  %s/hour\n", style.Bold.Render(fmt.Sprintf("$%.2f", f.BurnRatePerHourUSD)))
+	fmt.Printf("  Today so far:       $%.2f", f.TodaySoFarUSD)
+	if f.ActiveSessions > 0 {
+		fmt.Printf(" (%d logged + $%.2f in %d active sessions)", f.Sessions, f.ActiveSessionCost, f.ActiveSessions)
+	}
+	fmt.Println()
+	fmt.Printf("  Projected today:    %s\n", style.Bold.Render(fmt.Sprintf("$%.2f", f.ProjectedDailyUSD)))
+
+	if f.DailyLimitUSD > 0 {
+		fmt.Printf("  Daily limit:        $%.2f\n", f.DailyLimitUSD)
+
+		pctStr := fmt.Sprintf("%.0f%%", f.ProjectedPctOfLimit)
+		switch f.Status {
+		case "over_limit":
+			pctStr = style.Error.Render(pctStr + " OVER LIMIT")
+		case "warning":
+			pctStr = style.Warning.Render(pctStr)
+		default:
+			pctStr = style.Success.Render(pctStr)
+		}
+		fmt.Printf("  Status:             %s of limit\n", pctStr)
+	} else {
+		fmt.Printf("  %s\n", style.Dim.Render("No daily limit configured."))
+	}
+
+	fmt.Printf("\n  %s (%.1f hours elapsed today)\n", style.Dim.Render("Based on"), f.HoursElapsed)
+	fmt.Println()
+	return nil
+}
+
+// --- Predictive spend alerts ---
+
+// getForecastAlertPath returns the path to the forecast alert state file.
+// This file tracks the last alert sent to prevent duplicate alerts within a day.
+func getForecastAlertPath() string {
+	return filepath.Join(gtDataDir(), "forecast-alert-state.json")
+}
+
+// ForecastAlertState tracks the last predictive alert to avoid duplicates.
+type ForecastAlertState struct {
+	Date          string  `json:"date"`           // YYYY-MM-DD of last alert
+	LastAlertPct  float64 `json:"last_alert_pct"` // Projected % when last alert fired
+	AlertCount    int     `json:"alert_count"`    // Number of alerts sent today
+}
+
+// checkPredictiveAlerts evaluates the current forecast and sends alerts if needed.
+// Called from runCostsSnapshot (hook-driven) to proactively warn about overspend.
+func checkPredictiveAlerts() {
+	limits := loadSpendingLimits()
+	if limits == nil || limits.DailyLimitUSD <= 0 {
+		return
+	}
+
+	warnPct := float64(limits.WarningThresholdPct)
+	if warnPct == 0 {
+		warnPct = 80
+	}
+
+	// Build forecast
+	forecast, err := BuildCostForecast()
+	if err != nil || forecast == nil {
+		return
+	}
+
+	// Only alert if projected spend crosses warning threshold
+	if forecast.ProjectedPctOfLimit < warnPct {
+		return
+	}
+
+	// Check if we already sent an alert at this level today
+	today := time.Now().Format("2006-01-02")
+	state := loadForecastAlertState()
+
+	if state.Date == today {
+		// Already alerted today — only re-alert if the situation escalated significantly
+		// (crossed from warning to over_limit, or pct jumped by 10+ points)
+		if forecast.ProjectedPctOfLimit-state.LastAlertPct < 10 {
+			return
+		}
+	}
+
+	// Send alert mail to mayor
+	townRoot, err := workspace.FindFromCwd()
+	if err != nil {
+		return
+	}
+
+	var subject, body string
+	if forecast.ProjectedPctOfLimit >= 100 {
+		subject = fmt.Sprintf("ALERT: Projected spend $%.2f EXCEEDS daily limit $%.2f", forecast.ProjectedDailyUSD, forecast.DailyLimitUSD)
+		body = fmt.Sprintf(
+			"Projected daily spend: $%.2f (%.0f%% of $%.2f limit)\n"+
+				"Current burn rate: $%.2f/hour\n"+
+				"Today so far: $%.2f\n"+
+				"Hours elapsed: %.1f\n\n"+
+				"Action: Consider pausing non-essential work or increasing the daily limit.",
+			forecast.ProjectedDailyUSD, forecast.ProjectedPctOfLimit, forecast.DailyLimitUSD,
+			forecast.BurnRatePerHourUSD,
+			forecast.TodaySoFarUSD,
+			forecast.HoursElapsed,
+		)
+	} else {
+		subject = fmt.Sprintf("Spend warning: projected $%.2f (%.0f%% of $%.2f limit)", forecast.ProjectedDailyUSD, forecast.ProjectedPctOfLimit, forecast.DailyLimitUSD)
+		body = fmt.Sprintf(
+			"Projected daily spend: $%.2f (%.0f%% of $%.2f limit)\n"+
+				"Current burn rate: $%.2f/hour\n"+
+				"Today so far: $%.2f\n"+
+				"Hours elapsed: %.1f\n\n"+
+				"This is a predictive warning — actual spend may differ as workload changes.",
+			forecast.ProjectedDailyUSD, forecast.ProjectedPctOfLimit, forecast.DailyLimitUSD,
+			forecast.BurnRatePerHourUSD,
+			forecast.TodaySoFarUSD,
+			forecast.HoursElapsed,
+		)
+	}
+
+	// Send mail to mayor (best-effort)
+	sendMail(townRoot, "mayor/", subject, body)
+
+	// Send OS notification (best-effort)
+	sendOSNotification(subject)
+
+	// Update alert state
+	saveForecastAlertState(ForecastAlertState{
+		Date:         today,
+		LastAlertPct: forecast.ProjectedPctOfLimit,
+		AlertCount:   state.AlertCount + 1,
+	})
+}
+
+// loadForecastAlertState reads the alert state file.
+func loadForecastAlertState() ForecastAlertState {
+	data, err := os.ReadFile(getForecastAlertPath())
+	if err != nil {
+		return ForecastAlertState{}
+	}
+	var state ForecastAlertState
+	if err := json.Unmarshal(data, &state); err != nil {
+		return ForecastAlertState{}
+	}
+	return state
+}
+
+// saveForecastAlertState writes the alert state file.
+func saveForecastAlertState(state ForecastAlertState) {
+	data, err := json.Marshal(state)
+	if err != nil {
+		return
+	}
+	dir := filepath.Dir(getForecastAlertPath())
+	_ = os.MkdirAll(dir, 0755)
+	_ = os.WriteFile(getForecastAlertPath(), data, 0644)
+}
+
+// sendOSNotification sends a desktop notification via notify-send (Linux) or osascript (macOS).
+func sendOSNotification(message string) {
+	// Try notify-send (Linux)
+	cmd := exec.Command("notify-send", "--urgency=critical", "Gas Town Spending Alert", message)
+	if cmd.Run() == nil {
+		return
+	}
+	// Try osascript (macOS)
+	script := fmt.Sprintf(`display notification %q with title "Gas Town Spending Alert" sound name "Basso"`, message)
+	cmd = exec.Command("osascript", "-e", script)
+	_ = cmd.Run() // Best effort
 }
 
 // ConvoyCostsByConvoy aggregates costs across all convoys for the given date range.

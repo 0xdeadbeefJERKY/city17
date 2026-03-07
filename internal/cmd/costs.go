@@ -258,14 +258,17 @@ type TokenUsage struct {
 	OutputTokens             int
 }
 
-// Model pricing per million tokens (as of Jan 2025).
-// See: https://www.anthropic.com/pricing
-var modelPricing = map[string]struct {
+// modelPricingEntry holds per-million-token pricing for cost calculation.
+type modelPricingEntry struct {
 	InputPerMillion       float64
 	OutputPerMillion      float64
 	CacheReadPerMillion   float64 // 90% discount on input price
 	CacheCreatePerMillion float64 // 25% premium on input price
-}{
+}
+
+// defaultModelPricing is the compiled-in pricing table (as of Jan 2025).
+// See: https://www.anthropic.com/pricing
+var defaultModelPricing = map[string]modelPricingEntry{
 	// Claude Opus 4.5
 	"claude-opus-4-5-20251101": {15.0, 75.0, 1.5, 18.75},
 	// Claude Sonnet 4
@@ -274,6 +277,47 @@ var modelPricing = map[string]struct {
 	"claude-3-5-haiku-20241022": {1.0, 5.0, 0.1, 1.25},
 	// Fallback for unknown models (use Sonnet pricing)
 	"default": {3.0, 15.0, 0.3, 3.75},
+}
+
+// getModelPricing returns the effective pricing table, merging user config over defaults.
+func getModelPricing() map[string]modelPricingEntry {
+	// Start with a copy of defaults
+	effective := make(map[string]modelPricingEntry, len(defaultModelPricing))
+	for k, v := range defaultModelPricing {
+		effective[k] = v
+	}
+
+	// Try to load user overrides from town settings
+	townRoot, err := workspace.FindFromCwd()
+	if err != nil {
+		return effective
+	}
+	settings, err := config.LoadOrCreateTownSettings(config.TownSettingsPath(townRoot))
+	if err != nil || settings.ModelPricing == nil {
+		return effective
+	}
+
+	// Merge user pricing over defaults
+	for model, entry := range settings.ModelPricing {
+		p := modelPricingEntry{
+			InputPerMillion:  entry.InputPerMillion,
+			OutputPerMillion: entry.OutputPerMillion,
+		}
+		// Auto-calculate cache pricing if not specified
+		if entry.CacheReadPerMillion > 0 {
+			p.CacheReadPerMillion = entry.CacheReadPerMillion
+		} else {
+			p.CacheReadPerMillion = entry.InputPerMillion * 0.1 // 90% discount
+		}
+		if entry.CacheCreatePerMillion > 0 {
+			p.CacheCreatePerMillion = entry.CacheCreatePerMillion
+		} else {
+			p.CacheCreatePerMillion = entry.InputPerMillion * 1.25 // 25% premium
+		}
+		effective[model] = p
+	}
+
+	return effective
 }
 
 func runCosts(cmd *cobra.Command, args []string) error {
@@ -842,10 +886,11 @@ func calculateCost(usage *TokenUsage) float64 {
 		return 0.0
 	}
 
-	// Look up pricing for the model
-	pricing, ok := modelPricing[usage.Model]
+	// Look up pricing for the model (user config merged over defaults)
+	pricingTable := getModelPricing()
+	pricing, ok := pricingTable[usage.Model]
 	if !ok {
-		pricing = modelPricing["default"]
+		pricing = pricingTable["default"]
 	}
 
 	// Calculate cost (prices are per million tokens)

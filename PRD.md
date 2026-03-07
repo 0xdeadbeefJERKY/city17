@@ -188,11 +188,13 @@ City17 does **not** make direct Anthropic API calls. All LLM interaction is dele
 
 ---
 
-#### P0.3: Configurable Model Pricing Table
+#### P0.3: Configurable Model Pricing Table ✅ COMPLETED
 
 **Problem**: Model pricing is hardcoded in `costs.go:222-238`. Users on different plans, using custom models, or after Anthropic price changes must modify source code.
 
 **Solution**: Move pricing to configuration.
+
+**Status**: Implemented 2026-03-07. All components delivered:
 
 **Implementation**:
 
@@ -210,9 +212,17 @@ City17 does **not** make direct Anthropic API calls. All LLM interaction is dele
 2. Fall back to hardcoded defaults when config is missing
 3. Add `gt config pricing` command to view/update pricing
 
-**Files to modify**:
-- `internal/config/types.go` — add `ModelPricing` map
-- `internal/cmd/costs.go` — load pricing from config with hardcoded fallback
+**Files modified**:
+- `internal/config/types.go` — add `ModelPricingEntry` struct and `ModelPricing` map to `TownSettings`
+- `internal/cmd/costs.go` — refactored `modelPricing` to `defaultModelPricing` with `getModelPricing()` that merges user config over defaults; `calculateCost()` now uses merged pricing
+- `internal/cmd/config.go` — add `gt config pricing` command with view, set, and `--reset` modes
+
+**Delivered**:
+- `ModelPricingEntry` struct in `internal/config/types.go` with input/output/cache_read/cache_create per-million-token pricing
+- `getModelPricing()` in `internal/cmd/costs.go` — merges user config over compiled-in defaults; auto-calculates cache pricing when not specified
+- `gt config pricing` command — shows effective pricing table with source indicators (default vs config *)
+- `gt config pricing <model> <input> <output>` — sets per-model pricing with auto-calculated cache rates
+- `gt config pricing --reset` — removes all user overrides
 
 **Effort**: Low (half day)
 

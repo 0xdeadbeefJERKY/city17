@@ -38,3 +38,19 @@
     renderAgent() in internal/tui/feed/view.go shows per-agent cost when > 0
   - Note: Go not installed on this machine; verified correctness via manual code review
     (all imports, cross-references, function signatures, and type usage validated)
+
+2026-03-07: P0.3 Configurable Model Pricing Table — COMPLETED
+  - ModelPricingEntry struct added to internal/config/types.go
+    (input/output/cache_read/cache_create per-million-token pricing fields)
+  - ModelPricing map[string]*ModelPricingEntry field added to TownSettings
+  - Refactored costs.go: renamed modelPricing → defaultModelPricing, added modelPricingEntry type
+  - New function: getModelPricing() merges user config from settings over compiled-in defaults
+    Auto-calculates cache pricing (cache_read = 10% of input, cache_create = 125% of input) when not specified
+  - calculateCost() now calls getModelPricing() for effective pricing table
+  - New command: gt config pricing (internal/cmd/config.go)
+    - No args: displays effective pricing table with source indicators (default vs config *)
+    - 3 args (model, input, output): sets per-model pricing in settings/config.json
+    - --reset flag: removes all user pricing overrides
+  - Registered configPricingCmd in init() of config.go
+  - Note: Go not installed on this machine; verified correctness via manual code review
+    (all imports, cross-references, function signatures, and type usage validated)

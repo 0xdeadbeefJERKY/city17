@@ -100,6 +100,25 @@ type TownSettings struct {
 	// SpendingLimits configures cost guardrails to prevent runaway billing.
 	// When limits are reached, the configured action is taken automatically.
 	SpendingLimits *SpendingLimitsConfig `json:"spending_limits,omitempty"`
+
+	// ModelPricing allows overriding the hardcoded model pricing table.
+	// Keys are model IDs (e.g., "claude-opus-4-5-20251101"), values define per-million-token costs.
+	// Any models not listed here fall back to compiled-in defaults.
+	ModelPricing map[string]*ModelPricingEntry `json:"model_pricing,omitempty"`
+}
+
+// ModelPricingEntry defines per-million-token pricing for a model.
+type ModelPricingEntry struct {
+	// InputPerMillion is the cost per million input tokens.
+	InputPerMillion float64 `json:"input"`
+	// OutputPerMillion is the cost per million output tokens.
+	OutputPerMillion float64 `json:"output"`
+	// CacheReadPerMillion is the cost per million cache-read input tokens.
+	// If 0, defaults to 10% of InputPerMillion (90% discount).
+	CacheReadPerMillion float64 `json:"cache_read,omitempty"`
+	// CacheCreatePerMillion is the cost per million cache-creation input tokens.
+	// If 0, defaults to 125% of InputPerMillion (25% premium).
+	CacheCreatePerMillion float64 `json:"cache_create,omitempty"`
 }
 
 // SpendingLimitsConfig configures hierarchical spending limits with automatic enforcement.

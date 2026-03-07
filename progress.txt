@@ -55,6 +55,34 @@
   - Note: Go not installed on this machine; verified correctness via manual code review
     (all imports, cross-references, function signatures, and type usage validated)
 
+2026-03-07: P1.2 Cost-Per-Convoy Attribution — COMPLETED
+  - Added ConvoyID field to CostEntry and CostLogEntry structs in internal/cmd/costs.go
+    (backward compatible: empty for old entries, JSON tag convoy_id,omitempty)
+  - New function: resolveConvoyIDFromBead() in internal/cmd/costs.go
+    Looks up bead's attachment fields via `bd show --json` to extract convoy_id
+    Best-effort: silently returns "" if bead can't be read
+  - Updated runCostsRecord() to resolve and write convoy_id on every session Stop hook
+    when a work item is present (called after building CostLogEntry, before token usage)
+  - Added beads import to internal/cmd/costs.go for ParseAttachmentFields
+  - Updated querySessionCostEntries() to propagate ConvoyID from log to CostEntry
+  - New types: ConvoyCostEntry (bead_id, agent, sessions, cost_usd),
+    ConvoyCostSummary (convoy_id, title, status, total_cost_usd, sessions, by_bead)
+  - New exported functions: ConvoyCosts(convoyID, days) and ConvoyCostsByConvoy(days)
+    for programmatic access by web API and other commands
+  - New command: gt convoy costs <id> (internal/cmd/convoy.go)
+    Flags: --days N (default 30), --json
+    Shows convoy title/status, per-bead cost breakdown (bead, agent, sessions, cost),
+    tracked beads with no cost data shown as unstarted, total summary
+    Supports numeric shortcut resolution (e.g., "gt convoy costs 1")
+  - Added cost line to gt convoy status output:
+    "Cost: $X.XX (N sessions)" shown after Progress line when cost > 0
+  - New flag variables: convoyCostsDays, convoyCostsJSON in convoy.go
+  - Web API: /api/costs/convoy GET endpoint in internal/web/api.go
+    Requires ?id=<convoy-id> parameter, optional ?days=N (default 30)
+    Shells out to `gt convoy costs <id> --days <days> --json`
+  - Note: Go not installed on this machine; verified correctness via manual code review
+    (all imports, cross-references, function signatures, and type usage validated)
+
 2026-03-07: P1.1 Token-Level Analytics — COMPLETED
   - Extended CostEntry struct in internal/cmd/costs.go with token-level fields:
     Model, InputTokens, OutputTokens, CacheReadInputTokens,

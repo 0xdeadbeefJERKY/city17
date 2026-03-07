@@ -279,11 +279,13 @@ type CostEntry struct {
 
 ---
 
-#### P1.2: Cost-Per-Convoy Attribution
+#### P1.2: Cost-Per-Convoy Attribution ✅ COMPLETED
 
 **Problem**: You can see total spend by role/rig but not how much a specific feature or bug fix cost.
 
 **Solution**: Link cost entries to convoys for work-level attribution.
+
+**Status**: Implemented 2026-03-07. All components delivered:
 
 **Implementation**:
 
@@ -304,10 +306,21 @@ type CostEntry struct {
 
 4. Add convoy cost to `gt convoy status` output
 
-**Files to modify**:
-- `internal/cmd/costs.go` — add convoy_id resolution
-- `internal/convoy/operations.go` — add cost aggregation query
-- `internal/cmd/convoy.go` — add cost display
+**Files modified**:
+- `internal/cmd/costs.go` — added `ConvoyID` field to `CostEntry` and `CostLogEntry`, added `resolveConvoyIDFromBead()` for automatic convoy resolution on cost recording, added `ConvoyCosts()` and `ConvoyCostsByConvoy()` exported functions, added `ConvoyCostEntry`/`ConvoyCostSummary` types
+- `internal/cmd/convoy.go` — added `gt convoy costs` subcommand with `--days` and `--json` flags, added cost line to `gt convoy status` output
+- `internal/web/api.go` — added `/api/costs/convoy` GET endpoint with `?id=<convoy-id>&days=N` query params
+
+**Delivered**:
+- `ConvoyID` field on both `CostEntry` and `CostLogEntry` structs (backward compatible — empty for old entries)
+- `resolveConvoyIDFromBead()` — automatic convoy resolution from bead attachment fields during cost recording
+- `runCostsRecord()` now resolves and writes `convoy_id` to `costs.jsonl` on every session end when a work item is present
+- `gt convoy costs <id>` command with `--days N` (default 30), `--json` flags — shows per-bead cost breakdown with agent, sessions, and cost
+- `ConvoyCosts(convoyID, days)` exported function for programmatic access
+- `ConvoyCostsByConvoy(days)` exported function — aggregates costs across all convoys
+- Cost line added to `gt convoy status` output: "Cost: $X.XX (N sessions)"
+- `/api/costs/convoy` GET endpoint for web dashboard integration
+- `querySessionCostEntries()` propagates `ConvoyID` field
 
 **Effort**: Medium (1-2 days)
 

@@ -142,6 +142,8 @@ func (h *APIHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.handleCostsLive(w, r)
 	case path == "/costs/analyze" && r.Method == http.MethodGet:
 		h.handleCostsAnalyze(w, r)
+	case path == "/costs/convoy" && r.Method == http.MethodGet:
+		h.handleCostsConvoy(w, r)
 	default:
 		http.Error(w, "Not found", http.StatusNotFound)
 	}
@@ -2190,6 +2192,29 @@ func (h *APIHandler) handleCostsLive(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Pass through the JSON output directly
+	w.Header().Set("Content-Type", "application/json")
+	w.Write([]byte(output))
+}
+
+// handleCostsConvoy returns cost data for a specific convoy.
+// GET /api/costs/convoy?id=<convoy-id>&days=30
+func (h *APIHandler) handleCostsConvoy(w http.ResponseWriter, r *http.Request) {
+	convoyID := r.URL.Query().Get("id")
+	if convoyID == "" {
+		h.sendError(w, "missing required 'id' query parameter", http.StatusBadRequest)
+		return
+	}
+	days := r.URL.Query().Get("days")
+	if days == "" {
+		days = "30"
+	}
+	args := []string{"convoy", "costs", convoyID, "--days", days, "--json"}
+	output, err := h.runGtCommand(r.Context(), 15*time.Second, args)
+	if err != nil {
+		h.sendError(w, fmt.Sprintf("Failed to get convoy costs: %v", err), http.StatusInternalServerError)
+		return
+	}
+
 	w.Header().Set("Content-Type", "application/json")
 	w.Write([]byte(output))
 }

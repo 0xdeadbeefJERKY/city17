@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/steveyegge/gastown/internal/beads"
 	"github.com/steveyegge/gastown/internal/config"
 	"github.com/steveyegge/gastown/internal/constants"
 	"github.com/steveyegge/gastown/internal/session"
@@ -222,6 +223,7 @@ type CostEntry struct {
 	StartedAt                time.Time `json:"started_at"`
 	EndedAt                  time.Time `json:"ended_at"`
 	WorkItem                 string    `json:"work_item,omitempty"`
+	ConvoyID                 string    `json:"convoy_id,omitempty"`
 	Model                    string    `json:"model,omitempty"`
 	InputTokens              int       `json:"input_tokens,omitempty"`
 	OutputTokens             int       `json:"output_tokens,omitempty"`
@@ -1052,6 +1054,7 @@ type CostLogEntry struct {
 	CostUSD                  float64   `json:"cost_usd"`
 	EndedAt                  time.Time `json:"ended_at"`
 	WorkItem                 string    `json:"work_item,omitempty"`
+	ConvoyID                 string    `json:"convoy_id,omitempty"`
 	Model                    string    `json:"model,omitempty"`
 	InputTokens              int       `json:"input_tokens,omitempty"`
 	OutputTokens             int       `json:"output_tokens,omitempty"`
@@ -1134,6 +1137,12 @@ func runCostsRecord(cmd *cobra.Command, args []string) error {
 		EndedAt:   time.Now(),
 		WorkItem:  recordWorkItem,
 	}
+
+	// Resolve convoy ID from work item's bead attachment fields
+	if recordWorkItem != "" && entry.ConvoyID == "" {
+		entry.ConvoyID = resolveConvoyIDFromBead(recordWorkItem)
+	}
+
 	if usage != nil {
 		entry.Model = usage.Model
 		entry.InputTokens = usage.InputTokens
@@ -1264,6 +1273,36 @@ func enforceKillswitch(killAll, killForce bool) {
 	if killed > 0 {
 		fmt.Fprintf(os.Stderr, "  killswitch: killed %d agent(s)\n", killed)
 	}
+}
+
+// resolveConvoyIDFromBead looks up a bead's attachment fields to find its convoy ID.
+// This is a best-effort lookup — if the bead can't be read, we silently skip.
+func resolveConvoyIDFromBead(beadID string) string {
+	if beadID == "" {
+		return ""
+	}
+
+	// Run bd show to get bead details
+	cmd := exec.Command("bd", "show", beadID, "--json")
+	out, err := cmd.Output()
+	if err != nil {
+		return ""
+	}
+
+	var items []struct {
+		Description string `json:"description"`
+	}
+	if err := json.Unmarshal(out, &items); err != nil || len(items) == 0 {
+		return ""
+	}
+
+	// Parse attachment fields from description
+	issue := &beads.Issue{Description: items[0].Description}
+	fields := beads.ParseAttachmentFields(issue)
+	if fields == nil {
+		return ""
+	}
+	return fields.ConvoyID
 }
 
 // deriveSessionName derives the tmux session name from GT_* environment variables.
@@ -1490,6 +1529,7 @@ func querySessionCostEntries(targetDate time.Time) ([]CostEntry, error) {
 			CostUSD:                  logEntry.CostUSD,
 			EndedAt:                  logEntry.EndedAt,
 			WorkItem:                 logEntry.WorkItem,
+			ConvoyID:                 logEntry.ConvoyID,
 			Model:                    logEntry.Model,
 			InputTokens:              logEntry.InputTokens,
 			OutputTokens:             logEntry.OutputTokens,
@@ -2372,4 +2412,124 @@ func AnalyzeCosts(days int) (*CostAnalysis, error) {
 		allEntries = append(allEntries, entries...)
 	}
 	return buildCostAnalysis(allEntries, days), nil
+}
+
+// ConvoyCostEntry represents cost attribution for a single bead within a convoy.
+type ConvoyCostEntry struct {
+	BeadID   string  `json:"bead_id"`
+	Agent    string  `json:"agent,omitempty"`
+	Sessions int     `json:"sessions"`
+	CostUSD  float64 `json:"cost_usd"`
+}
+
+// ConvoyCostSummary represents the total cost breakdown for a convoy.
+type ConvoyCostSummary struct {
+	ConvoyID   string            `json:"convoy_id"`
+	Title      string            `json:"title,omitempty"`
+	Status     string            `json:"status,omitempty"`
+	TotalCost  float64           `json:"total_cost_usd"`
+	Sessions   int               `json:"sessions"`
+	ByBead     []ConvoyCostEntry `json:"by_bead"`
+}
+
+// ConvoyCosts calculates cost attribution for a specific convoy.
+// Exported for use by the web API.
+func ConvoyCosts(convoyID string, days int) (*ConvoyCostSummary, error) {
+	// Collect cost entries across the date range
+	var allEntries []CostEntry
+	now := time.Now()
+	for i := 0; i < days; i++ {
+		entries, err := querySessionCostEntries(now.AddDate(0, 0, -i))
+		if err != nil {
+			continue
+		}
+		allEntries = append(allEntries, entries...)
+	}
+
+	// Filter entries that belong to this convoy (by convoy_id or work_item)
+	beadCosts := make(map[string]*ConvoyCostEntry)
+	totalCost := 0.0
+	totalSessions := 0
+
+	for _, e := range allEntries {
+		if e.ConvoyID != convoyID {
+			continue
+		}
+		beadID := e.WorkItem
+		if beadID == "" {
+			beadID = "(unknown)"
+		}
+		if _, ok := beadCosts[beadID]; !ok {
+			beadCosts[beadID] = &ConvoyCostEntry{
+				BeadID: beadID,
+			}
+		}
+		bc := beadCosts[beadID]
+		bc.Sessions++
+		bc.CostUSD += e.CostUSD
+		if bc.Agent == "" && e.Worker != "" {
+			bc.Agent = e.Worker
+		} else if bc.Agent == "" && e.Role != "" {
+			bc.Agent = e.Role
+		}
+		totalCost += e.CostUSD
+		totalSessions++
+	}
+
+	// Build sorted bead list
+	beadList := make([]ConvoyCostEntry, 0, len(beadCosts))
+	for _, bc := range beadCosts {
+		beadList = append(beadList, *bc)
+	}
+	sort.Slice(beadList, func(i, j int) bool {
+		return beadList[i].CostUSD > beadList[j].CostUSD
+	})
+
+	return &ConvoyCostSummary{
+		ConvoyID:  convoyID,
+		TotalCost: totalCost,
+		Sessions:  totalSessions,
+		ByBead:    beadList,
+	}, nil
+}
+
+// ConvoyCostsByConvoy aggregates costs across all convoys for the given date range.
+// Exported for use by the web API.
+func ConvoyCostsByConvoy(days int) ([]ConvoyCostSummary, error) {
+	var allEntries []CostEntry
+	now := time.Now()
+	for i := 0; i < days; i++ {
+		entries, err := querySessionCostEntries(now.AddDate(0, 0, -i))
+		if err != nil {
+			continue
+		}
+		allEntries = append(allEntries, entries...)
+	}
+
+	// Group by convoy ID
+	convoyMap := make(map[string]*ConvoyCostSummary)
+	for _, e := range allEntries {
+		if e.ConvoyID == "" {
+			continue
+		}
+		if _, ok := convoyMap[e.ConvoyID]; !ok {
+			convoyMap[e.ConvoyID] = &ConvoyCostSummary{
+				ConvoyID: e.ConvoyID,
+				ByBead:   []ConvoyCostEntry{},
+			}
+		}
+		cs := convoyMap[e.ConvoyID]
+		cs.TotalCost += e.CostUSD
+		cs.Sessions++
+	}
+
+	result := make([]ConvoyCostSummary, 0, len(convoyMap))
+	for _, cs := range convoyMap {
+		result = append(result, *cs)
+	}
+	sort.Slice(result, func(i, j int) bool {
+		return result[i].TotalCost > result[j].TotalCost
+	})
+
+	return result, nil
 }

@@ -230,11 +230,13 @@ City17 does **not** make direct Anthropic API calls. All LLM interaction is dele
 
 ### P1: Observability (High — enables informed decisions)
 
-#### P1.1: Token-Level Analytics
+#### P1.1: Token-Level Analytics ✅ COMPLETED
 
 **Problem**: The system tracks total cost but not token breakdown by category (input/output/cache-read/cache-create). Users can't tell if prompt caching is working or if templates are too large.
 
 **Solution**: Enhance cost recording with token-level detail.
+
+**Status**: Implemented 2026-03-07. All components delivered:
 
 **Implementation**:
 
@@ -259,9 +261,19 @@ type CostEntry struct {
 
 3. Dashboard widget: token breakdown pie chart per role
 
-**Files to modify**:
-- `internal/cmd/costs.go` — extend `CostEntry`, add `analyze` subcommand
-- `internal/web/api.go` — add `/api/costs/analyze` endpoint
+**Files modified**:
+- `internal/cmd/costs.go` — extended `CostEntry` and `CostLogEntry` with token fields, added `extractUsageFromWorkDir()`, added `analyze` subcommand with `CostAnalysis`/`TokenSummary`/`RoleAnalysis`/`ModelAnalysis` types, exported `AnalyzeCosts()`
+- `internal/web/api.go` — added `/api/costs/analyze` GET endpoint with `?days=N` and `?week=true` query params
+
+**Delivered**:
+- Token fields (Model, InputTokens, OutputTokens, CacheReadInputTokens, CacheCreationInputTokens, CacheHitRate) on both `CostEntry` and `CostLogEntry`
+- `extractUsageFromWorkDir()` — returns full `*TokenUsage` from transcript (refactored from `extractCostFromWorkDir`)
+- `runCostsRecord()` now writes token-level detail to `costs.jsonl` on every session end
+- `gt costs analyze` command with `--week`, `--days N`, `--json` flags
+- Per-role analysis: sessions, cost, cache hit rate, input:output ratio, models used
+- Per-model analysis: sessions, cost, cache hit rate, roles using it
+- Automated insights: low cache utilization warnings, high output ratio alerts, cache effectiveness feedback
+- `/api/costs/analyze` GET endpoint for web dashboard integration
 
 **Effort**: Medium (1-2 days)
 

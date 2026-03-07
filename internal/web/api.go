@@ -140,6 +140,8 @@ func (h *APIHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.handleSessionPreview(w, r)
 	case path == "/costs/live" && r.Method == http.MethodGet:
 		h.handleCostsLive(w, r)
+	case path == "/costs/analyze" && r.Method == http.MethodGet:
+		h.handleCostsAnalyze(w, r)
 	default:
 		http.Error(w, "Not found", http.StatusNotFound)
 	}
@@ -2188,6 +2190,25 @@ func (h *APIHandler) handleCostsLive(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Pass through the JSON output directly
+	w.Header().Set("Content-Type", "application/json")
+	w.Write([]byte(output))
+}
+
+// handleCostsAnalyze returns token-level cost analysis.
+func (h *APIHandler) handleCostsAnalyze(w http.ResponseWriter, r *http.Request) {
+	args := []string{"costs", "analyze", "--json"}
+	if days := r.URL.Query().Get("days"); days != "" {
+		args = append(args, "--days", days)
+	}
+	if r.URL.Query().Get("week") == "true" {
+		args = append(args, "--week")
+	}
+	output, err := h.runGtCommand(r.Context(), 15*time.Second, args)
+	if err != nil {
+		h.sendError(w, fmt.Sprintf("Failed to analyze costs: %v", err), http.StatusInternalServerError)
+		return
+	}
+
 	w.Header().Set("Content-Type", "application/json")
 	w.Write([]byte(output))
 }

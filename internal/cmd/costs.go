@@ -42,6 +42,10 @@ var (
 
 	// Migrate subcommand flags
 	migrateDryRun bool
+
+	// Analyze subcommand flags
+	analyzeWeek bool
+	analyzeDays int
 )
 
 var costsCmd = &cobra.Command{
@@ -170,6 +174,12 @@ func init() {
 	// Add live subcommand
 	costsCmd.AddCommand(costsLiveCmd)
 	costsLiveCmd.Flags().BoolVar(&costsJSON, "json", false, "Output as JSON")
+
+	// Add analyze subcommand
+	costsCmd.AddCommand(costsAnalyzeCmd)
+	costsAnalyzeCmd.Flags().BoolVar(&costsJSON, "json", false, "Output as JSON")
+	costsAnalyzeCmd.Flags().BoolVar(&analyzeWeek, "week", false, "Analyze this week's costs (last 7 days)")
+	costsAnalyzeCmd.Flags().IntVar(&analyzeDays, "days", 1, "Number of days to analyze")
 }
 
 // SessionCost represents cost info for a single session.
@@ -204,14 +214,20 @@ type LiveCostSnapshot struct {
 
 // CostEntry is a ledger entry for historical cost tracking.
 type CostEntry struct {
-	SessionID string    `json:"session_id"`
-	Role      string    `json:"role"`
-	Rig       string    `json:"rig,omitempty"`
-	Worker    string    `json:"worker,omitempty"`
-	CostUSD   float64   `json:"cost_usd"`
-	StartedAt time.Time `json:"started_at"`
-	EndedAt   time.Time `json:"ended_at"`
-	WorkItem  string    `json:"work_item,omitempty"`
+	SessionID                string    `json:"session_id"`
+	Role                     string    `json:"role"`
+	Rig                      string    `json:"rig,omitempty"`
+	Worker                   string    `json:"worker,omitempty"`
+	CostUSD                  float64   `json:"cost_usd"`
+	StartedAt                time.Time `json:"started_at"`
+	EndedAt                  time.Time `json:"ended_at"`
+	WorkItem                 string    `json:"work_item,omitempty"`
+	Model                    string    `json:"model,omitempty"`
+	InputTokens              int       `json:"input_tokens,omitempty"`
+	OutputTokens             int       `json:"output_tokens,omitempty"`
+	CacheReadInputTokens     int       `json:"cache_read_input_tokens,omitempty"`
+	CacheCreationInputTokens int       `json:"cache_creation_input_tokens,omitempty"`
+	CacheHitRate             float64   `json:"cache_hit_rate,omitempty"`
 }
 
 // CostsOutput is the JSON output structure.
@@ -902,24 +918,34 @@ func calculateCost(usage *TokenUsage) float64 {
 	return inputCost + cacheReadCost + cacheCreateCost + outputCost
 }
 
-// extractCostFromWorkDir extracts cost from Claude Code transcript for a working directory.
+// extractUsageFromWorkDir extracts token usage from Claude Code transcript for a working directory.
 // This reads the most recent transcript file and sums all token usage.
-func extractCostFromWorkDir(workDir string) (float64, error) {
+func extractUsageFromWorkDir(workDir string) (*TokenUsage, error) {
 	projectDir, err := getClaudeProjectDir(workDir)
 	if err != nil {
-		return 0, fmt.Errorf("getting project dir: %w", err)
+		return nil, fmt.Errorf("getting project dir: %w", err)
 	}
 
 	transcriptPath, err := findLatestTranscript(projectDir)
 	if err != nil {
-		return 0, fmt.Errorf("finding transcript: %w", err)
+		return nil, fmt.Errorf("finding transcript: %w", err)
 	}
 
 	usage, err := parseTranscriptUsage(transcriptPath)
 	if err != nil {
-		return 0, fmt.Errorf("parsing transcript: %w", err)
+		return nil, fmt.Errorf("parsing transcript: %w", err)
 	}
 
+	return usage, nil
+}
+
+// extractCostFromWorkDir extracts cost from Claude Code transcript for a working directory.
+// This reads the most recent transcript file and sums all token usage.
+func extractCostFromWorkDir(workDir string) (float64, error) {
+	usage, err := extractUsageFromWorkDir(workDir)
+	if err != nil {
+		return 0, err
+	}
 	return calculateCost(usage), nil
 }
 
@@ -1019,13 +1045,19 @@ func outputLedgerHuman(output CostsOutput, entries []CostEntry) error {
 
 // CostLogEntry represents a single entry in the costs.jsonl log file.
 type CostLogEntry struct {
-	SessionID string    `json:"session_id"`
-	Role      string    `json:"role"`
-	Rig       string    `json:"rig,omitempty"`
-	Worker    string    `json:"worker,omitempty"`
-	CostUSD   float64   `json:"cost_usd"`
-	EndedAt   time.Time `json:"ended_at"`
-	WorkItem  string    `json:"work_item,omitempty"`
+	SessionID                string    `json:"session_id"`
+	Role                     string    `json:"role"`
+	Rig                      string    `json:"rig,omitempty"`
+	Worker                   string    `json:"worker,omitempty"`
+	CostUSD                  float64   `json:"cost_usd"`
+	EndedAt                  time.Time `json:"ended_at"`
+	WorkItem                 string    `json:"work_item,omitempty"`
+	Model                    string    `json:"model,omitempty"`
+	InputTokens              int       `json:"input_tokens,omitempty"`
+	OutputTokens             int       `json:"output_tokens,omitempty"`
+	CacheReadInputTokens     int       `json:"cache_read_input_tokens,omitempty"`
+	CacheCreationInputTokens int       `json:"cache_creation_input_tokens,omitempty"`
+	CacheHitRate             float64   `json:"cache_hit_rate,omitempty"`
 }
 
 // getCostsLogPath returns the path to the costs log file.
@@ -1073,23 +1105,26 @@ func runCostsRecord(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	// Extract cost from Claude transcript
+	// Extract cost and token usage from Claude transcript
 	var cost float64
+	var usage *TokenUsage
 	if workDir != "" {
 		var err error
-		cost, err = extractCostFromWorkDir(workDir)
+		usage, err = extractUsageFromWorkDir(workDir)
 		if err != nil {
 			if costsVerbose {
-				fmt.Fprintf(os.Stderr, "[costs] could not extract cost from transcript: %v\n", err)
+				fmt.Fprintf(os.Stderr, "[costs] could not extract usage from transcript: %v\n", err)
 			}
-			cost = 0.0
+		}
+		if usage != nil {
+			cost = calculateCost(usage)
 		}
 	}
 
 	// Parse session name
 	role, rig, worker := parseSessionName(session)
 
-	// Build log entry
+	// Build log entry with token-level detail
 	entry := CostLogEntry{
 		SessionID: session,
 		Role:      role,
@@ -1098,6 +1133,17 @@ func runCostsRecord(cmd *cobra.Command, args []string) error {
 		CostUSD:   cost,
 		EndedAt:   time.Now(),
 		WorkItem:  recordWorkItem,
+	}
+	if usage != nil {
+		entry.Model = usage.Model
+		entry.InputTokens = usage.InputTokens
+		entry.OutputTokens = usage.OutputTokens
+		entry.CacheReadInputTokens = usage.CacheReadInputTokens
+		entry.CacheCreationInputTokens = usage.CacheCreationInputTokens
+		totalInput := usage.InputTokens + usage.CacheReadInputTokens + usage.CacheCreationInputTokens
+		if totalInput > 0 {
+			entry.CacheHitRate = float64(usage.CacheReadInputTokens) / float64(totalInput)
+		}
 	}
 
 	// Marshal to JSON
@@ -1437,13 +1483,19 @@ func querySessionCostEntries(targetDate time.Time) ([]CostEntry, error) {
 		}
 
 		entries = append(entries, CostEntry{
-			SessionID: logEntry.SessionID,
-			Role:      logEntry.Role,
-			Rig:       logEntry.Rig,
-			Worker:    logEntry.Worker,
-			CostUSD:   logEntry.CostUSD,
-			EndedAt:   logEntry.EndedAt,
-			WorkItem:  logEntry.WorkItem,
+			SessionID:                logEntry.SessionID,
+			Role:                     logEntry.Role,
+			Rig:                      logEntry.Rig,
+			Worker:                   logEntry.Worker,
+			CostUSD:                  logEntry.CostUSD,
+			EndedAt:                  logEntry.EndedAt,
+			WorkItem:                 logEntry.WorkItem,
+			Model:                    logEntry.Model,
+			InputTokens:              logEntry.InputTokens,
+			OutputTokens:             logEntry.OutputTokens,
+			CacheReadInputTokens:     logEntry.CacheReadInputTokens,
+			CacheCreationInputTokens: logEntry.CacheCreationInputTokens,
+			CacheHitRate:             logEntry.CacheHitRate,
 		})
 	}
 
@@ -1942,4 +1994,382 @@ func ReadLiveCostSnapshot() *LiveCostSnapshot {
 // This is exported for use by the web API.
 func CollectLiveCosts() (*LiveCostSnapshot, error) {
 	return collectLiveCosts()
+}
+
+// --- gt costs analyze ---
+
+var costsAnalyzeCmd = &cobra.Command{
+	Use:   "analyze",
+	Short: "Analyze token usage and cache efficiency",
+	Long: `Analyze token-level cost data to identify optimization opportunities.
+
+Shows cache hit rate per role, input/output token ratios, model usage breakdown,
+and identifies roles with low cache utilization.
+
+Examples:
+  gt costs analyze              # Analyze today's costs
+  gt costs analyze --week       # Analyze last 7 days
+  gt costs analyze --days 3     # Analyze last 3 days
+  gt costs analyze --json       # Output as JSON`,
+	RunE: runCostsAnalyze,
+}
+
+// CostAnalysis is the top-level analysis result.
+type CostAnalysis struct {
+	Period      string              `json:"period"`
+	TotalCost   float64             `json:"total_cost_usd"`
+	Sessions    int                 `json:"sessions"`
+	TotalTokens TokenSummary        `json:"total_tokens"`
+	ByRole      map[string]*RoleAnalysis  `json:"by_role"`
+	ByModel     map[string]*ModelAnalysis `json:"by_model"`
+	Insights    []string            `json:"insights"`
+}
+
+// TokenSummary aggregates token counts.
+type TokenSummary struct {
+	Input              int     `json:"input"`
+	Output             int     `json:"output"`
+	CacheRead          int     `json:"cache_read"`
+	CacheCreation      int     `json:"cache_creation"`
+	Total              int     `json:"total"`
+	CacheHitRate       float64 `json:"cache_hit_rate"`
+	InputOutputRatio   float64 `json:"input_output_ratio"`
+}
+
+// RoleAnalysis holds per-role analytics.
+type RoleAnalysis struct {
+	Role         string       `json:"role"`
+	Sessions     int          `json:"sessions"`
+	TotalCost    float64      `json:"total_cost_usd"`
+	AvgCost      float64      `json:"avg_cost_usd"`
+	Tokens       TokenSummary `json:"tokens"`
+	Models       []string     `json:"models"`
+}
+
+// ModelAnalysis holds per-model analytics.
+type ModelAnalysis struct {
+	Model        string       `json:"model"`
+	Sessions     int          `json:"sessions"`
+	TotalCost    float64      `json:"total_cost_usd"`
+	Tokens       TokenSummary `json:"tokens"`
+	Roles        []string     `json:"roles"`
+}
+
+func runCostsAnalyze(cmd *cobra.Command, args []string) error {
+	days := analyzeDays
+	if analyzeWeek {
+		days = 7
+	}
+
+	// Collect entries across the requested days
+	var allEntries []CostEntry
+	now := time.Now()
+	for i := 0; i < days; i++ {
+		entries, err := querySessionCostEntries(now.AddDate(0, 0, -i))
+		if err != nil {
+			return fmt.Errorf("querying costs for day %d: %w", i, err)
+		}
+		allEntries = append(allEntries, entries...)
+	}
+
+	if len(allEntries) == 0 {
+		fmt.Println(style.Dim.Render("No cost data found for the requested period"))
+		return nil
+	}
+
+	analysis := buildCostAnalysis(allEntries, days)
+
+	if costsJSON {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(analysis)
+	}
+
+	printCostAnalysis(analysis)
+	return nil
+}
+
+func buildCostAnalysis(entries []CostEntry, days int) *CostAnalysis {
+	analysis := &CostAnalysis{
+		ByRole:  make(map[string]*RoleAnalysis),
+		ByModel: make(map[string]*ModelAnalysis),
+	}
+
+	if days == 1 {
+		analysis.Period = "today"
+	} else {
+		analysis.Period = fmt.Sprintf("last %d days", days)
+	}
+
+	analysis.Sessions = len(entries)
+
+	// Aggregate
+	var totalInput, totalOutput, totalCacheRead, totalCacheCreate int
+	roleModels := make(map[string]map[string]bool) // role -> set of models
+	modelRoles := make(map[string]map[string]bool)  // model -> set of roles
+
+	for _, e := range entries {
+		analysis.TotalCost += e.CostUSD
+
+		totalInput += e.InputTokens
+		totalOutput += e.OutputTokens
+		totalCacheRead += e.CacheReadInputTokens
+		totalCacheCreate += e.CacheCreationInputTokens
+
+		// Per-role aggregation
+		role := e.Role
+		if role == "" {
+			role = "unknown"
+		}
+		ra, ok := analysis.ByRole[role]
+		if !ok {
+			ra = &RoleAnalysis{Role: role}
+			analysis.ByRole[role] = ra
+			roleModels[role] = make(map[string]bool)
+		}
+		ra.Sessions++
+		ra.TotalCost += e.CostUSD
+		ra.Tokens.Input += e.InputTokens
+		ra.Tokens.Output += e.OutputTokens
+		ra.Tokens.CacheRead += e.CacheReadInputTokens
+		ra.Tokens.CacheCreation += e.CacheCreationInputTokens
+		if e.Model != "" {
+			roleModels[role][e.Model] = true
+		}
+
+		// Per-model aggregation
+		model := e.Model
+		if model == "" {
+			model = "unknown"
+		}
+		ma, ok := analysis.ByModel[model]
+		if !ok {
+			ma = &ModelAnalysis{Model: model}
+			analysis.ByModel[model] = ma
+			modelRoles[model] = make(map[string]bool)
+		}
+		ma.Sessions++
+		ma.TotalCost += e.CostUSD
+		ma.Tokens.Input += e.InputTokens
+		ma.Tokens.Output += e.OutputTokens
+		ma.Tokens.CacheRead += e.CacheReadInputTokens
+		ma.Tokens.CacheCreation += e.CacheCreationInputTokens
+		if e.Role != "" {
+			modelRoles[model][e.Role] = true
+		}
+	}
+
+	// Compute totals
+	totalAll := totalInput + totalOutput + totalCacheRead + totalCacheCreate
+	analysis.TotalTokens = TokenSummary{
+		Input:         totalInput,
+		Output:        totalOutput,
+		CacheRead:     totalCacheRead,
+		CacheCreation: totalCacheCreate,
+		Total:         totalAll,
+	}
+	totalInputAll := totalInput + totalCacheRead + totalCacheCreate
+	if totalInputAll > 0 {
+		analysis.TotalTokens.CacheHitRate = float64(totalCacheRead) / float64(totalInputAll)
+	}
+	if totalOutput > 0 {
+		analysis.TotalTokens.InputOutputRatio = float64(totalInputAll) / float64(totalOutput)
+	}
+
+	// Finalize per-role
+	for role, ra := range analysis.ByRole {
+		if ra.Sessions > 0 {
+			ra.AvgCost = ra.TotalCost / float64(ra.Sessions)
+		}
+		roleInputAll := ra.Tokens.Input + ra.Tokens.CacheRead + ra.Tokens.CacheCreation
+		ra.Tokens.Total = roleInputAll + ra.Tokens.Output
+		if roleInputAll > 0 {
+			ra.Tokens.CacheHitRate = float64(ra.Tokens.CacheRead) / float64(roleInputAll)
+		}
+		if ra.Tokens.Output > 0 {
+			ra.Tokens.InputOutputRatio = float64(roleInputAll) / float64(ra.Tokens.Output)
+		}
+		for m := range roleModels[role] {
+			ra.Models = append(ra.Models, shortenModelName(m))
+		}
+		sort.Strings(ra.Models)
+	}
+
+	// Finalize per-model
+	for model, ma := range analysis.ByModel {
+		modelInputAll := ma.Tokens.Input + ma.Tokens.CacheRead + ma.Tokens.CacheCreation
+		ma.Tokens.Total = modelInputAll + ma.Tokens.Output
+		if modelInputAll > 0 {
+			ma.Tokens.CacheHitRate = float64(ma.Tokens.CacheRead) / float64(modelInputAll)
+		}
+		if ma.Tokens.Output > 0 {
+			ma.Tokens.InputOutputRatio = float64(modelInputAll) / float64(ma.Tokens.Output)
+		}
+		for r := range modelRoles[model] {
+			ma.Roles = append(ma.Roles, r)
+		}
+		sort.Strings(ma.Roles)
+	}
+
+	// Generate insights
+	analysis.Insights = generateCostInsights(analysis)
+
+	return analysis
+}
+
+func generateCostInsights(a *CostAnalysis) []string {
+	var insights []string
+
+	// Check overall cache hit rate
+	if a.TotalTokens.CacheHitRate < 0.5 && a.TotalTokens.Total > 0 {
+		insights = append(insights, fmt.Sprintf(
+			"Low overall cache hit rate (%.0f%%). Prompt caching may not be effective — check template stability.",
+			a.TotalTokens.CacheHitRate*100))
+	} else if a.TotalTokens.CacheHitRate >= 0.8 {
+		insights = append(insights, fmt.Sprintf(
+			"Good cache hit rate (%.0f%%). Prompt caching is working well.",
+			a.TotalTokens.CacheHitRate*100))
+	}
+
+	// Identify roles with low cache utilization
+	for _, ra := range a.ByRole {
+		if ra.Tokens.Total == 0 {
+			continue
+		}
+		if ra.Tokens.CacheHitRate < 0.3 && ra.Sessions >= 3 {
+			insights = append(insights, fmt.Sprintf(
+				"Role '%s' has low cache hit rate (%.0f%% across %d sessions). Consider stabilizing its prompt template.",
+				ra.Role, ra.Tokens.CacheHitRate*100, ra.Sessions))
+		}
+	}
+
+	// High output ratio = expensive generation
+	for _, ra := range a.ByRole {
+		if ra.Tokens.Total == 0 || ra.Tokens.Output == 0 {
+			continue
+		}
+		if ra.Tokens.InputOutputRatio < 2.0 && ra.Sessions >= 2 {
+			insights = append(insights, fmt.Sprintf(
+				"Role '%s' has high output ratio (%.1f:1 input:output). Output tokens are 5x more expensive — review if generation is excessive.",
+				ra.Role, ra.Tokens.InputOutputRatio))
+		}
+	}
+
+	// Check if no token data is available
+	if a.TotalTokens.Total == 0 && a.Sessions > 0 {
+		insights = append(insights, "No token-level data available. Token analytics require sessions recorded after this feature was enabled.")
+	}
+
+	return insights
+}
+
+func printCostAnalysis(a *CostAnalysis) {
+	fmt.Printf("\n%s Cost Analysis (%s)\n\n", style.Bold.Render("📊"), a.Period)
+
+	// Summary
+	fmt.Printf("  Total: %s across %d sessions\n",
+		style.Bold.Render(fmt.Sprintf("$%.2f", a.TotalCost)), a.Sessions)
+
+	if a.TotalTokens.Total > 0 {
+		fmt.Printf("  Tokens: %s total (cache hit rate: %s)\n",
+			formatTokenCount(a.TotalTokens.Total),
+			formatPct(a.TotalTokens.CacheHitRate))
+		fmt.Printf("  Breakdown: %s input, %s output, %s cache-read, %s cache-create\n",
+			formatTokenCount(a.TotalTokens.Input),
+			formatTokenCount(a.TotalTokens.Output),
+			formatTokenCount(a.TotalTokens.CacheRead),
+			formatTokenCount(a.TotalTokens.CacheCreation))
+	}
+
+	// By Role
+	fmt.Printf("\n%s\n", style.Bold.Render("By Role:"))
+	fmt.Printf("  %-15s %8s %8s %10s %10s %10s\n",
+		"ROLE", "SESSIONS", "COST", "CACHE HIT", "IN:OUT", "MODEL")
+	fmt.Printf("  %s\n", strings.Repeat("─", 70))
+
+	roles := make([]string, 0, len(a.ByRole))
+	for role := range a.ByRole {
+		roles = append(roles, role)
+	}
+	sort.Strings(roles)
+
+	for _, role := range roles {
+		ra := a.ByRole[role]
+		models := strings.Join(ra.Models, ",")
+		if models == "" {
+			models = "-"
+		}
+		cacheStr := "-"
+		ioStr := "-"
+		if ra.Tokens.Total > 0 {
+			cacheStr = formatPct(ra.Tokens.CacheHitRate)
+			ioStr = fmt.Sprintf("%.1f:1", ra.Tokens.InputOutputRatio)
+		}
+		fmt.Printf("  %-15s %8d %7s %10s %10s %10s\n",
+			role, ra.Sessions, fmt.Sprintf("$%.2f", ra.TotalCost),
+			cacheStr, ioStr, models)
+	}
+
+	// By Model
+	fmt.Printf("\n%s\n", style.Bold.Render("By Model:"))
+	fmt.Printf("  %-15s %8s %8s %10s %s\n",
+		"MODEL", "SESSIONS", "COST", "CACHE HIT", "ROLES")
+	fmt.Printf("  %s\n", strings.Repeat("─", 60))
+
+	models := make([]string, 0, len(a.ByModel))
+	for model := range a.ByModel {
+		models = append(models, model)
+	}
+	sort.Strings(models)
+
+	for _, model := range models {
+		ma := a.ByModel[model]
+		cacheStr := "-"
+		if ma.Tokens.Total > 0 {
+			cacheStr = formatPct(ma.Tokens.CacheHitRate)
+		}
+		rolesStr := strings.Join(ma.Roles, ", ")
+		fmt.Printf("  %-15s %8d %7s %10s %s\n",
+			shortenModelName(model), ma.Sessions,
+			fmt.Sprintf("$%.2f", ma.TotalCost), cacheStr, rolesStr)
+	}
+
+	// Insights
+	if len(a.Insights) > 0 {
+		fmt.Printf("\n%s\n", style.Bold.Render("Insights:"))
+		for _, insight := range a.Insights {
+			fmt.Printf("  • %s\n", insight)
+		}
+	}
+
+	fmt.Println()
+}
+
+func formatTokenCount(n int) string {
+	if n >= 1_000_000 {
+		return fmt.Sprintf("%.1fM", float64(n)/1_000_000)
+	}
+	if n >= 1_000 {
+		return fmt.Sprintf("%.1fK", float64(n)/1_000)
+	}
+	return fmt.Sprintf("%d", n)
+}
+
+func formatPct(rate float64) string {
+	return fmt.Sprintf("%.0f%%", rate*100)
+}
+
+// AnalyzeCosts builds a cost analysis for the given number of days.
+// Exported for use by the web API.
+func AnalyzeCosts(days int) (*CostAnalysis, error) {
+	var allEntries []CostEntry
+	now := time.Now()
+	for i := 0; i < days; i++ {
+		entries, err := querySessionCostEntries(now.AddDate(0, 0, -i))
+		if err != nil {
+			return nil, fmt.Errorf("querying costs for day %d: %w", i, err)
+		}
+		allEntries = append(allEntries, entries...)
+	}
+	return buildCostAnalysis(allEntries, days), nil
 }

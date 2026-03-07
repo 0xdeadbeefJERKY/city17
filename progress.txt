@@ -54,3 +54,28 @@
   - Registered configPricingCmd in init() of config.go
   - Note: Go not installed on this machine; verified correctness via manual code review
     (all imports, cross-references, function signatures, and type usage validated)
+
+2026-03-07: P1.1 Token-Level Analytics — COMPLETED
+  - Extended CostEntry struct in internal/cmd/costs.go with token-level fields:
+    Model, InputTokens, OutputTokens, CacheReadInputTokens,
+    CacheCreationInputTokens, CacheHitRate
+  - Extended CostLogEntry struct with matching token-level fields
+  - New function: extractUsageFromWorkDir() returns full *TokenUsage from transcript
+    (refactored extractCostFromWorkDir to call it)
+  - Updated runCostsRecord() to extract and write token-level detail to costs.jsonl
+    on every session Stop hook, including cache hit rate calculation
+  - Updated querySessionCostEntries() to propagate all token fields from log to CostEntry
+  - New command: gt costs analyze (internal/cmd/costs.go)
+    Flags: --week, --days N, --json
+    Shows per-role analysis (sessions, cost, cache hit rate, input:output ratio, models)
+    Shows per-model analysis (sessions, cost, cache hit rate, roles using it)
+    Generates automated insights (low cache warnings, high output ratio alerts)
+  - New types: CostAnalysis, TokenSummary, RoleAnalysis, ModelAnalysis
+  - Helper functions: buildCostAnalysis(), generateCostInsights(), printCostAnalysis(),
+    formatTokenCount(), formatPct()
+  - Exported AnalyzeCosts(days int) for web API consumption
+  - Web API: /api/costs/analyze GET endpoint in internal/web/api.go
+    Supports ?days=N and ?week=true query parameters
+    Shells out to `gt costs analyze --json` and passes through JSON response
+  - Note: Go not installed on this machine; verified correctness via manual code review
+    (all imports, cross-references, function signatures, and type usage validated)

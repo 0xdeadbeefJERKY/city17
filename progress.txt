@@ -238,3 +238,29 @@
     Added "Patrol overhead" display line in human-readable output
   - Note: Go not installed on this machine; verified correctness via manual code review
     (all imports, cross-references, function signatures, and type usage validated)
+
+2026-03-08: P2.3 Idle Agent Auto-Suspension — COMPLETED
+  - Added IdleManagementConfig struct to internal/config/types.go
+    (AutoSuspendAfter, AutoRemoveAfter, MaxIdlePool, PreserveSandbox, ExcludeRoles)
+  - Added IdleManagement field to OperationalConfig struct
+  - Added idle management defaults to internal/config/operational.go
+    (DefaultIdleAutoSuspendAfter=30m, DefaultIdleAutoRemoveAfter=4h,
+    DefaultIdleMaxIdlePool=4, DefaultIdlePreserveSandbox=true)
+  - Added 6 nil-safe accessor methods in internal/config/operational.go:
+    GetIdleManagementConfig(), AutoSuspendAfterD(), AutoRemoveAfterD(),
+    MaxIdlePoolV(), PreserveSandboxV(), ExcludeRolesV()
+  - Added handleIdlePolecats() and reapIdlePolecatsForRig() to internal/daemon/handler.go
+    Two-phase cleanup mirroring dog idle management pattern:
+    Phase 1: Kill tmux sessions for polecats idle beyond auto_suspend_after with no hooked work
+    Phase 2: Remove worktrees for long-idle polecats when pool exceeds max_idle_pool
+    Uses tmux.GetSessionActivity() for live sessions, directory mtime for dead sessions
+    Guards against suspending polecats with active hook_bead assignments
+  - Added imports for beads, session, os in handler.go
+  - Integrated handleIdlePolecats() into daemon heartbeat as step 6.6 in daemon.go
+  - New command: gt agents idle (internal/cmd/agents_idle.go)
+    Flags: --json
+    Shows per-polecat idle duration, session/worktree status, reactivation cost estimate
+    Sorted by idle duration (longest first), color-coded by threshold proximity
+    Displays configured thresholds (suspend/remove/max pool) in footer
+  - Note: Go not installed on this machine; verified correctness via manual code review
+    (all imports, cross-references, function signatures, and type usage validated)

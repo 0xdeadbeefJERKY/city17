@@ -104,6 +104,14 @@ const (
 	DefaultPatrolMaxIntervalMinutes    = 60
 )
 
+// Idle management defaults.
+const (
+	DefaultIdleAutoSuspendAfter = 30 * time.Minute
+	DefaultIdleAutoRemoveAfter  = 4 * time.Hour
+	DefaultIdleMaxIdlePool      = 4
+	DefaultIdlePreserveSandbox  = true
+)
+
 // LoadOperationalConfig loads operational config from a town root.
 // Returns a valid (possibly empty) config — never nil, never errors.
 // Callers can use accessor methods that return defaults for nil sub-configs.
@@ -691,4 +699,54 @@ func (p *PatrolScalingConfig) PatrolBudgetV() float64 {
 // IsAdaptive returns true if patrol scaling mode is "adaptive".
 func (p *PatrolScalingConfig) IsAdaptive() bool {
 	return p.ModeV() == "adaptive"
+}
+
+// --- Idle Management accessors ---
+
+// GetIdleManagementConfig returns the idle management config, never nil.
+func (c *OperationalConfig) GetIdleManagementConfig() *IdleManagementConfig {
+	if c != nil && c.IdleManagement != nil {
+		return c.IdleManagement
+	}
+	return &IdleManagementConfig{}
+}
+
+// AutoSuspendAfterD returns the configured or default auto-suspend timeout.
+func (i *IdleManagementConfig) AutoSuspendAfterD() time.Duration {
+	if i != nil {
+		return ParseDurationOrDefault(i.AutoSuspendAfter, DefaultIdleAutoSuspendAfter)
+	}
+	return DefaultIdleAutoSuspendAfter
+}
+
+// AutoRemoveAfterD returns the configured or default auto-remove timeout.
+func (i *IdleManagementConfig) AutoRemoveAfterD() time.Duration {
+	if i != nil {
+		return ParseDurationOrDefault(i.AutoRemoveAfter, DefaultIdleAutoRemoveAfter)
+	}
+	return DefaultIdleAutoRemoveAfter
+}
+
+// MaxIdlePoolV returns the configured or default max idle pool size.
+func (i *IdleManagementConfig) MaxIdlePoolV() int {
+	if i != nil && i.MaxIdlePool != nil {
+		return *i.MaxIdlePool
+	}
+	return DefaultIdleMaxIdlePool
+}
+
+// PreserveSandboxV returns the configured or default preserve sandbox setting.
+func (i *IdleManagementConfig) PreserveSandboxV() bool {
+	if i != nil && i.PreserveSandbox != nil {
+		return *i.PreserveSandbox
+	}
+	return DefaultIdlePreserveSandbox
+}
+
+// ExcludeRolesV returns the configured or default excluded roles.
+func (i *IdleManagementConfig) ExcludeRolesV() []string {
+	if i != nil && len(i.ExcludeRoles) > 0 {
+		return i.ExcludeRoles
+	}
+	return []string{"mayor", "crew"}
 }

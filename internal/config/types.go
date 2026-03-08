@@ -275,6 +275,9 @@ type OperationalConfig struct {
 
 	// PatrolScaling configures activity-proportional patrol frequency scaling.
 	PatrolScaling *PatrolScalingConfig `json:"patrol_scaling,omitempty"`
+
+	// IdleManagement configures automatic suspension and removal of idle polecats.
+	IdleManagement *IdleManagementConfig `json:"idle_management,omitempty"`
 }
 
 // SessionThresholds configures session management timeouts.
@@ -496,6 +499,33 @@ type PatrolScalingConfig struct {
 	// When set, the daemon calculates maximum patrol frequency to stay
 	// within this budget. 0 means no budget constraint. Default: 0.
 	PatrolBudgetUSDPerHour float64 `json:"patrol_budget_usd_per_hour,omitempty"`
+}
+
+// IdleManagementConfig configures automatic suspension and removal of idle polecats.
+// Idle polecats keep tmux sessions alive and consume system resources. When nudged,
+// they get re-primed which costs tokens. This config enables automatic cleanup.
+type IdleManagementConfig struct {
+	// AutoSuspendAfter is how long a polecat can be idle before its tmux session
+	// is killed (sandbox/worktree preserved for reuse). Default: "30m".
+	AutoSuspendAfter string `json:"auto_suspend_after,omitempty"`
+
+	// AutoRemoveAfter is how long an idle polecat can exist before its worktree
+	// is removed entirely (only when pool exceeds MaxIdlePool). Default: "4h".
+	AutoRemoveAfter string `json:"auto_remove_after,omitempty"`
+
+	// MaxIdlePool is the maximum number of idle polecats to keep per rig.
+	// When exceeded, the oldest idle polecats beyond this limit are candidates
+	// for removal after AutoRemoveAfter. Default: 4.
+	MaxIdlePool *int `json:"max_idle_pool,omitempty"`
+
+	// PreserveSandbox controls whether suspended polecats keep their worktree.
+	// When true (default), only the tmux session is killed; the worktree remains
+	// for instant reuse. When false, the worktree is also removed on suspend.
+	PreserveSandbox *bool `json:"preserve_sandbox,omitempty"`
+
+	// ExcludeRoles lists roles exempt from idle management.
+	// Default: ["mayor", "crew"].
+	ExcludeRoles []string `json:"exclude_roles,omitempty"`
 }
 
 // DefaultOperationalConfig returns an OperationalConfig with all defaults.

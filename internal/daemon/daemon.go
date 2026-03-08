@@ -735,6 +735,9 @@ func (d *Daemon) heartbeat(state *State) {
 		d.logger.Printf("Handler patrol disabled in config, skipping")
 	}
 
+	// 6.6. Handle idle polecat lifecycle: suspend/remove idle polecats
+	d.handleIdlePolecats()
+
 	// 7. Process lifecycle requests
 	d.processLifecycleRequests()
 

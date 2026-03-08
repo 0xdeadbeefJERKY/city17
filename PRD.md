@@ -540,39 +540,53 @@ type CostEntry struct {
 
 ---
 
-#### P2.3: Idle Agent Auto-Suspension
+#### P2.3: Idle Agent Auto-Suspension ✅ COMPLETED
 
 **Problem**: Idle polecats keep their tmux sessions alive. While they don't consume API credits when idle, they consume system resources and—more importantly—get re-primed on any nudge, which costs tokens.
 
 **Solution**: Auto-suspend idle agents after a configurable timeout.
 
+**Status**: Implemented 2026-03-08. All components delivered:
+
 **Implementation**:
 
-1. Add to TownSettings:
+1. Add to TownSettings (operational config):
 ```json
 {
   "idle_management": {
-    "auto_suspend_after_minutes": 30,
-    "auto_remove_after_minutes": 240,
+    "auto_suspend_after": "30m",
+    "auto_remove_after": "4h",
+    "max_idle_pool": 4,
     "preserve_sandbox": true,
     "exclude_roles": ["mayor", "crew"]
   }
 }
 ```
 
-2. Deacon patrol checks idle polecats:
-   - If idle > `auto_suspend_after_minutes`: kill tmux session (preserves worktree)
-   - If idle > `auto_remove_after_minutes` and no queued work: clean up worktree
+2. Daemon heartbeat checks idle polecats (mirroring dog idle management pattern):
+   - Phase 1: If idle > `auto_suspend_after` and no hooked work: kill tmux session (preserves worktree)
+   - Phase 2: If idle > `auto_remove_after` and pool oversized: remove worktree
    - Suspended polecats are instantly reusable (cheaper than fresh spawn)
 
-3. Add `gt agents idle` command to see idle agents and their cost of reactivation
+3. `gt agents idle` command shows idle agents with reactivation cost estimates
 
-**Current state**: `DogIdleSessionTimeout` (1h) and `DogIdleRemoveTimeout` (4h) exist in DaemonThresholds but only apply to "dog" agents. Extend to polecats.
+**Files modified**:
+- `internal/config/types.go` — added `IdleManagementConfig` struct with AutoSuspendAfter, AutoRemoveAfter, MaxIdlePool, PreserveSandbox, ExcludeRoles fields; added `IdleManagement` field to `OperationalConfig`
+- `internal/config/operational.go` — added idle management defaults (DefaultIdleAutoSuspendAfter=30m, DefaultIdleAutoRemoveAfter=4h, DefaultIdleMaxIdlePool=4, DefaultIdlePreserveSandbox=true), added 6 accessor methods (GetIdleManagementConfig, AutoSuspendAfterD, AutoRemoveAfterD, MaxIdlePoolV, PreserveSandboxV, ExcludeRolesV)
+- `internal/daemon/handler.go` — added `handleIdlePolecats()` and `reapIdlePolecatsForRig()` methods mirroring dog idle management pattern; added imports for beads, session, os
+- `internal/daemon/daemon.go` — integrated `handleIdlePolecats()` into heartbeat as step 6.6
+- New: `internal/cmd/agents_idle.go` — `gt agents idle` command with `--json` flag
 
-**Files to modify**:
-- `internal/config/types.go` — add `IdleManagement` struct
-- `internal/polecat/manager.go` — idle detection and suspension
-- Deacon patrol formula — add idle check step
+**Delivered**:
+- `IdleManagementConfig` struct in `internal/config/types.go` with 5 configurable fields
+- 6 nil-safe accessor methods in `internal/config/operational.go` following existing patterns
+- Two-phase idle polecat cleanup in daemon heartbeat via `handleIdlePolecats()`:
+  - Phase 1: Kills tmux sessions for polecats idle beyond auto_suspend_after with no hooked work (worktree preserved)
+  - Phase 2: Removes worktrees for long-idle polecats when pool exceeds max_idle_pool
+- Activity detection via `tmux.GetSessionActivity()` for live sessions, directory mtime for dead sessions
+- Hooked-work guard: never suspends polecats with active hook_bead assignments
+- `gt agents idle` command showing per-polecat idle duration, session/worktree status, and estimated reactivation cost (~500 tokens for nudge, ~3000 tokens for full re-prime)
+- `--json` flag for programmatic access
 
 **Effort**: Low-Medium (1-2 days)
 

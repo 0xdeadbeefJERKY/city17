@@ -15,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/steveyegge/gastown/internal/beads"
 	"github.com/steveyegge/gastown/internal/cli"
+	"github.com/steveyegge/gastown/internal/config"
 	"github.com/steveyegge/gastown/internal/lock"
 	"github.com/steveyegge/gastown/internal/state"
 	"github.com/steveyegge/gastown/internal/style"
@@ -148,12 +149,39 @@ func runPrime(cmd *cobra.Command, args []string) (retErr error) {
 		return err
 	}
 
-	// Compact/resume: lighter prime that skips verbose role context.
-	// The agent already has role docs in compressed memory — just restore
-	// identity, hook status, and any new mail.
+	// Three-tier context injection based on handoff reason:
+	// 1. Compact/resume: minimal (identity + hook + mail)
+	// 2. Voluntary handoff: medium (brief role + hook + mail + molecule + checkpoint)
+	// 3. Cold start: full (complete role template + all sections)
 	if isCompactResume() {
+		if !primeDryRun {
+			incrementSessionCounter(cwd)
+		}
 		runPrimeCompactResume(ctx, cwd)
 		return nil
+	}
+
+	if isVoluntaryHandoff() {
+		// Check if we should force a full prime (every N handoffs)
+		counter := readSessionCounter(cwd)
+		cfg := loadHandoffConfig(ctx.TownRoot)
+		if counter > 0 && counter%cfg.FullPrimeEveryNV() == 0 {
+			// Force full prime to refresh agent's understanding
+			explain(true, fmt.Sprintf("Full prime forced: %d consecutive handoffs (threshold: %d)", counter, cfg.FullPrimeEveryNV()))
+			if !primeDryRun {
+				resetSessionCounter(cwd)
+			}
+			// Fall through to full prime below
+		} else {
+			if !primeDryRun {
+				incrementSessionCounter(cwd)
+			}
+			runPrimeVoluntaryHandoff(ctx, cwd)
+			return nil
+		}
+	} else if !primeDryRun {
+		// Cold start: reset the session counter
+		resetSessionCounter(cwd)
 	}
 
 	formula, err := outputRoleContext(ctx)
@@ -223,6 +251,63 @@ func runPrimeCompactResume(ctx RoleContext, cwd string) {
 
 	// Startup directive only if no hooked work
 	if hookedBead == nil {
+		outputStartupDirective(ctx)
+	}
+}
+
+// loadHandoffConfig loads the handoff configuration from town settings.
+func loadHandoffConfig(townRoot string) *config.HandoffConfig {
+	if townRoot == "" {
+		return nil
+	}
+	cfg := config.LoadOperationalConfig(townRoot)
+	if cfg == nil {
+		return nil
+	}
+	return cfg.GetHandoffConfig()
+}
+
+// runPrimeVoluntaryHandoff runs a medium-weight prime after a voluntary handoff.
+// The agent has been running and knows their role, but context was cycled voluntarily.
+// This skips the full role template (which the agent already has in compressed memory)
+// but includes more context than the minimal compact/resume path:
+//   - Brief role reminder (not full template)
+//   - Session metadata
+//   - Hook/work status with full autonomous directive
+//   - Molecule context and checkpoint
+//   - Mail injection
+//
+// Estimated savings: ~1,500-2,000 tokens vs full prime per voluntary handoff.
+func runPrimeVoluntaryHandoff(ctx RoleContext, cwd string) {
+	actor := getAgentIdentity(ctx)
+	counter := readSessionCounter(cwd)
+
+	fmt.Printf("\n> **Voluntary handoff**: Session cycled. You are **%s** (%s). [handoff #%d]\n",
+		actor, ctx.Role, counter)
+
+	// Session metadata for seance
+	outputSessionMetadata(ctx)
+
+	// Brief role reminder instead of full template
+	outputBriefRoleReminder(ctx)
+
+	// Handoff content (pinned handoff bead from predecessor)
+	outputHandoffContent(ctx)
+
+	// Check for hooked work — use full autonomous directive (not continuation)
+	// because voluntary handoff is a deliberate cycle, not a compaction
+	hasSlungWork := checkSlungWork(ctx)
+	explain(hasSlungWork, "Voluntary handoff: hooked work found, autonomous mode")
+
+	// Molecule context and checkpoint
+	outputMoleculeContext(ctx)
+	outputCheckpointContext(ctx)
+
+	// External tools (bd prime + mail)
+	runPrimeExternalTools(cwd)
+
+	// Startup directive if no hooked work
+	if !hasSlungWork {
 		outputStartupDirective(ctx)
 	}
 }
@@ -297,6 +382,16 @@ func handlePrimeHookMode(townRoot, cwd string) {
 // causing the agent to re-initialize instead of continuing. (GH#1965)
 func isCompactResume() bool {
 	return primeHookSource == "compact" || primeHookSource == "resume" || primeHandoffReason == "compaction"
+}
+
+// isVoluntaryHandoff returns true if the current prime is running after a voluntary
+// handoff cycle (agent called gt handoff --cycle). Voluntary handoffs get a medium-weight
+// prime that skips the full role template but includes hook state, mail, and molecule context.
+//
+// This is distinct from compaction (minimal) and cold start (full).
+// The handoff marker carries the reason: "context-cycle" for voluntary, "compaction" for compact.
+func isVoluntaryHandoff() bool {
+	return primeHandoffReason == "context-cycle" || primeHandoffReason == "idle"
 }
 
 // warnRoleMismatch outputs a prominent warning if GT_ROLE disagrees with cwd detection.

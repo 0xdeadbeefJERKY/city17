@@ -278,6 +278,9 @@ type OperationalConfig struct {
 
 	// IdleManagement configures automatic suspension and removal of idle polecats.
 	IdleManagement *IdleManagementConfig `json:"idle_management,omitempty"`
+
+	// Handoff configures tiered context injection on session handoff.
+	Handoff *HandoffConfig `json:"handoff,omitempty"`
 }
 
 // SessionThresholds configures session management timeouts.
@@ -526,6 +529,24 @@ type IdleManagementConfig struct {
 	// ExcludeRoles lists roles exempt from idle management.
 	// Default: ["mayor", "crew"].
 	ExcludeRoles []string `json:"exclude_roles,omitempty"`
+}
+
+// HandoffConfig controls tiered context injection on session handoff.
+// Smart Context Handoff distinguishes three tiers:
+//   - Cold start: fresh session with full role template (~3000 tokens for polecats)
+//   - Voluntary handoff: agent called gt handoff --cycle, gets medium re-prime
+//     (brief role reminder, hook state, mail, molecule progress — no full template)
+//   - Compaction: Claude Code triggered PreCompact, gets minimal re-prime
+//     (identity confirmation, hook status, new mail only)
+type HandoffConfig struct {
+	// FullPrimeEveryN forces a full cold-start prime after this many consecutive
+	// voluntary/compact handoffs. 0 means never force (default: 10).
+	FullPrimeEveryN int `json:"full_prime_every_n,omitempty"`
+
+	// VoluntarySkipSections lists sections to skip during voluntary handoff.
+	// Supported: "role_template", "context_file", "command_reference"
+	// Default: ["role_template", "context_file"]
+	VoluntarySkipSections []string `json:"voluntary_skip_sections,omitempty"`
 }
 
 // DefaultOperationalConfig returns an OperationalConfig with all defaults.

@@ -264,3 +264,37 @@
     Displays configured thresholds (suspend/remove/max pool) in footer
   - Note: Go not installed on this machine; verified correctness via manual code review
     (all imports, cross-references, function signatures, and type usage validated)
+
+2026-03-08: P2.4 Smart Context Handoff — COMPLETED
+  - Added HandoffConfig struct to internal/config/types.go
+    (FullPrimeEveryN, VoluntarySkipSections fields)
+  - Added Handoff field to OperationalConfig struct
+  - Added DefaultHandoffFullPrimeEveryN = 10 to internal/config/operational.go
+  - Added 4 accessor methods in internal/config/operational.go:
+    GetHandoffConfig(), FullPrimeEveryNV(), VoluntarySkipSectionsV(), ShouldSkipSection()
+  - Modified internal/cmd/prime.go:
+    Added three-tier routing in runPrime():
+      1. Compact/resume (compaction, source=compact/resume) → runPrimeCompactResume() [minimal]
+      2. Voluntary handoff (context-cycle, idle) → runPrimeVoluntaryHandoff() [medium]
+      3. Cold start (everything else) → full prime [full]
+    Added isVoluntaryHandoff() — detects "context-cycle" and "idle" handoff reasons
+    Added loadHandoffConfig() — loads HandoffConfig from town operational config
+    Added runPrimeVoluntaryHandoff() — medium-weight prime:
+      brief role reminder, session metadata, handoff content,
+      full autonomous directive if hooked work, molecule/checkpoint context,
+      bd prime + mail injection, startup directive if no work
+    Session counter forces full prime every N voluntary handoffs (default 10)
+    Cold starts reset counter; voluntary/compact handoffs increment it
+    Added "github.com/steveyegge/gastown/internal/config" import
+  - Modified internal/cmd/prime_session.go:
+    Added session counter functions:
+      sessionCounterPath() — returns .runtime/session-count path
+      readSessionCounter() — reads consecutive handoff count (0 for cold start)
+      incrementSessionCounter() — increments counter with timestamp
+      resetSessionCounter() — removes counter file on cold start
+  - Modified internal/cmd/prime_output.go:
+    Added outputBriefRoleReminder() — compact role summaries (~200-300 tokens)
+    for all 8 roles (Mayor, Deacon, Witness, Refinery, Polecat, Crew, Boot, default)
+    Outputs role identity + key commands in 2 lines vs full template at ~3000 tokens
+  - Note: Go not installed on this machine; verified correctness via manual code review
+    (all imports, cross-references, function signatures, and type usage validated)

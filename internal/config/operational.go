@@ -112,6 +112,11 @@ const (
 	DefaultIdlePreserveSandbox  = true
 )
 
+// Handoff defaults.
+const (
+	DefaultHandoffFullPrimeEveryN = 10
+)
+
 // LoadOperationalConfig loads operational config from a town root.
 // Returns a valid (possibly empty) config — never nil, never errors.
 // Callers can use accessor methods that return defaults for nil sub-configs.
@@ -749,4 +754,40 @@ func (i *IdleManagementConfig) ExcludeRolesV() []string {
 		return i.ExcludeRoles
 	}
 	return []string{"mayor", "crew"}
+}
+
+// --- Handoff accessors ---
+
+// GetHandoffConfig returns the handoff config, or nil if not set.
+func (o *OperationalConfig) GetHandoffConfig() *HandoffConfig {
+	if o == nil {
+		return nil
+	}
+	return o.Handoff
+}
+
+// FullPrimeEveryNV returns the full prime interval, defaulting to DefaultHandoffFullPrimeEveryN.
+func (h *HandoffConfig) FullPrimeEveryNV() int {
+	if h == nil || h.FullPrimeEveryN <= 0 {
+		return DefaultHandoffFullPrimeEveryN
+	}
+	return h.FullPrimeEveryN
+}
+
+// VoluntarySkipSectionsV returns the sections to skip, with defaults.
+func (h *HandoffConfig) VoluntarySkipSectionsV() []string {
+	if h == nil || len(h.VoluntarySkipSections) == 0 {
+		return []string{"role_template", "context_file"}
+	}
+	return h.VoluntarySkipSections
+}
+
+// ShouldSkipSection returns true if the given section should be skipped during voluntary handoff.
+func (h *HandoffConfig) ShouldSkipSection(section string) bool {
+	for _, s := range h.VoluntarySkipSectionsV() {
+		if s == section {
+			return true
+		}
+	}
+	return false
 }

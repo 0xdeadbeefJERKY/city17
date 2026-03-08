@@ -592,11 +592,13 @@ type CostEntry struct {
 
 ---
 
-#### P2.4: Smart Context Handoff
+#### P2.4: Smart Context Handoff ✅ COMPLETED
 
 **Problem**: When context fills and `gt handoff --cycle` runs, the new session receives a full re-prime (~3,000 tokens for polecats). The handoff state itself is another ~500-1,000 tokens of mail. Combined, this is ~4,000 tokens every time context fills.
 
 **Solution**: Tiered context injection based on handoff reason.
+
+**Status**: Implemented 2026-03-08. All components delivered:
 
 **Implementation**:
 
@@ -614,9 +616,23 @@ type CostEntry struct {
 
 **Estimated savings**: 1,500-2,000 tokens per handoff × multiple handoffs per work item
 
-**Files to modify**:
-- `internal/cmd/prime.go` — enhance compact mode
-- `internal/cmd/handoff.go` — pass handoff type to prime
+**Files modified**:
+- `internal/config/types.go` — added `HandoffConfig` struct with `FullPrimeEveryN` and `VoluntarySkipSections` fields; added `Handoff` field to `OperationalConfig`
+- `internal/config/operational.go` — added `DefaultHandoffFullPrimeEveryN = 10` constant, added 4 accessor methods (`GetHandoffConfig`, `FullPrimeEveryNV`, `VoluntarySkipSectionsV`, `ShouldSkipSection`)
+- `internal/cmd/prime.go` — added three-tier routing in `runPrime()` (compact → voluntary → cold start), added `isVoluntaryHandoff()`, `loadHandoffConfig()`, `runPrimeVoluntaryHandoff()` functions, added `config` import
+- `internal/cmd/prime_session.go` — added session counter functions (`sessionCounterPath`, `readSessionCounter`, `incrementSessionCounter`, `resetSessionCounter`) using `.runtime/session-count` file
+- `internal/cmd/prime_output.go` — added `outputBriefRoleReminder()` function with compact role summaries (~200-300 tokens vs ~3000 for full template)
+
+**Delivered**:
+- Three-tier context injection: compact (minimal), voluntary (medium), cold start (full)
+- `isVoluntaryHandoff()` detects "context-cycle" and "idle" handoff reasons from marker
+- `runPrimeVoluntaryHandoff()` — medium-weight prime: brief role reminder + session metadata + handoff content + autonomous directive + molecule/checkpoint + mail injection (no full template, no CONTEXT.md)
+- `outputBriefRoleReminder()` — compact role summaries for all 8 roles (~200-300 tokens)
+- Session counter in `.runtime/session-count` tracks consecutive handoffs since last cold start
+- Full prime forced every N handoffs (default 10) to refresh agent understanding
+- Cold start resets counter; voluntary/compact handoffs increment it
+- `HandoffConfig` struct with `full_prime_every_n` and `voluntary_skip_sections` configuration
+- Nil-safe accessor methods with sensible defaults
 
 **Effort**: Low-Medium (1-2 days)
 

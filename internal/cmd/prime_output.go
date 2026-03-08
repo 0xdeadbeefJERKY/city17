@@ -553,6 +553,39 @@ func outputContinuationDirective(hookedBead *beads.Issue, hasMolecule bool) {
 	fmt.Println()
 }
 
+// outputBriefRoleReminder outputs a compact role summary for voluntary handoffs.
+// Unlike the full role template (~3000 tokens for polecats), this is a brief reminder
+// (~200-300 tokens) since the agent already has role knowledge in compressed memory.
+func outputBriefRoleReminder(ctx RoleContext) {
+	c := cli.Name()
+	fmt.Println()
+	switch ctx.Role {
+	case RoleMayor:
+		fmt.Println("**Role: Mayor** — Global coordinator. Delegate to refineries, not polecats directly.")
+		fmt.Printf("Key: `%s status`, `%s mail inbox`, `%s sling <bead> <rig>`, `bd ready`\n", c, c, c)
+	case RoleDeacon:
+		fmt.Println("**Role: Deacon** — Patrol cycle watchdog. Health checks, rig monitoring.")
+		fmt.Printf("Key: `%s deacon heartbeat`, `%s rig list`, `%s mail inbox`\n", c, c, c)
+	case RoleWitness:
+		fmt.Printf("**Role: Witness** for rig **%s** — Monitor polecats, nudge slow agents, escalate.\n", ctx.Rig)
+		fmt.Printf("Key: `%s witness status`, `%s polecat list`, `%s nudge <target> \"msg\"`\n", c, c, c)
+	case RoleRefinery:
+		fmt.Printf("**Role: Refinery** for rig **%s** — Merge queue gatekeeper, conflict resolution.\n", ctx.Rig)
+		fmt.Printf("Key: `%s mq list %s`, `%s merge next`, `%s mail inbox`\n", c, ctx.Rig, c, c)
+	case RolePolecat:
+		fmt.Printf("**Role: Polecat %s** in rig **%s** — Worker agent. Execute hooked work, run `%s done` when complete.\n",
+			ctx.Polecat, ctx.Rig, c)
+		fmt.Printf("Key: `bd show <bead>`, `bd mol current`, `%s done`, `%s escalate`\n", c, c)
+	case RoleCrew:
+		fmt.Printf("**Role: Crew %s** in rig **%s** — Persistent worker. Long-lived identity, user-managed.\n",
+			ctx.Polecat, ctx.Rig)
+		fmt.Printf("Key: `%s mail inbox`, `bd ready`, `bd show <bead>`, `%s hook`\n", c, c)
+	default:
+		fmt.Printf("**Role: %s**\n", ctx.Role)
+	}
+	fmt.Println()
+}
+
 // outputHandoffWarning outputs the post-handoff warning message.
 func outputHandoffWarning(prevSession string) {
 	fmt.Println()

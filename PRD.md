@@ -424,7 +424,7 @@ type CostEntry struct {
 
 ### P2: Cost Efficiency Optimizations (High — directly reduces spend)
 
-#### P2.1: Template Deduplication and Compression
+#### P2.1: Template Deduplication and Compression ✅ COMPLETED
 
 **Problem**: Role templates contain significant redundancy. ~1,200-1,500 tokens wasted per session startup from repeated content across templates.
 
@@ -434,6 +434,8 @@ type CostEntry struct {
 - Town root: ~920 tokens (2,742 bytes) — duplicated Dolt guidance
 
 **Solution**: Extract shared content into referenced documents and trim redundancy.
+
+**Status**: Implemented 2026-03-08. All components delivered:
 
 **Implementation**:
 
@@ -451,11 +453,24 @@ type CostEntry struct {
 
 **Estimated savings**: ~1,200-1,500 tokens per session × N sessions/day = significant over time
 
-**Files to modify**:
-- `templates/polecat-CLAUDE.md`
-- `templates/witness-CLAUDE.md`
-- `internal/templates/townroot/claude.md`
-- New: `docs/shared/dolt-health.md`, `docs/shared/command-quick-ref.md`
+**Files modified**:
+- `templates/polecat-CLAUDE.md` — 8,892 → 5,095 bytes (-43%): removed Capability Ledger, redundant "gt done" mentions, Communication Hygiene section, Gas Town is a Village section; added references to shared docs
+- `templates/witness-CLAUDE.md` — 6,278 → 4,607 bytes (-27%): removed Capability Ledger, redundant Communication Hygiene section; added references to shared docs
+- `internal/templates/roles/polecat.md.tmpl` — 16,204 → 13,499 bytes (-17%): removed redundant "gt done" instructions, Capability Ledger, Communication Hygiene, Village section, emoji headers
+- `internal/templates/roles/witness.md.tmpl` — 11,687 → 10,054 bytes (-14%): removed Capability Ledger, Communication Hygiene detail section, emoji headers
+- `internal/templates/townroot/claude.md` — 2,742 → 1,116 bytes (-59%): condensed inline Dolt section to reference `docs/shared/dolt-health.md`, kept critical inline summary
+- `internal/templates/townroot.go` — bumped `TownRootCLAUDEmdVersion` to 2
+- New: `docs/shared/dolt-health.md` — single source for Dolt health protocol (all agents)
+- New: `docs/shared/command-quick-ref.md` — unified command reference (all agents)
+
+**Delivered**:
+- ~11,400 bytes total savings across all templates (~3,800 tokens estimated)
+- Shared reference documents for Dolt health and command quick-reference
+- Templates reference shared docs instead of duplicating content
+- Polecat "run gt done" mentions consolidated from 7+ to 3
+- Removed non-essential sections: Capability Ledger, Gas Town is a Village, redundant Communication Hygiene
+- Townroot Dolt section condensed from 65 lines to 17 lines with shared doc reference
+- Emoji headers removed for token efficiency
 
 **Effort**: Low (1 day)
 

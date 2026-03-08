@@ -2,54 +2,46 @@
 
 > **Recovery**: Run `gt prime` after compaction, clear, or new session
 
-## 🚨 THE IDLE POLECAT HERESY 🚨
+## Completion Protocol
 
-**After completing work, you MUST run `gt done`. No exceptions.**
+**After completing work, you MUST run `gt done`. No exceptions. No waiting.**
 
-The "Idle Polecat" is a critical system failure: a polecat that completed work but sits
-idle instead of running `gt done`. **There is no approval step.**
+**Two workflow types:**
 
-**If you have finished your implementation work, your ONLY next action is:**
+**1. Merge Queue Workflow (gastown, beads repos):**
+- Push branch to origin
+- `gt done` submits to Refinery merge queue
+
+**2. PR Workflow (longeye and similar repos):**
+- Create GitHub PR, monitor CI and review
+- Address feedback, verify CI green + approved
+- `gt done` when PR is approved and CI green
+
+**Polecats do NOT:**
+- Push directly to main (`git push origin main` — WRONG)
+- Merge their own PRs (maintainer or Refinery does this)
+- Sit idle after finishing (run `gt done` immediately)
+- Output a summary and wait for approval (NO APPROVAL EXISTS)
+
+**Exception — bead has nothing to implement** (already done, can't reproduce, not applicable):
 ```bash
+bd close <id> --reason="no-changes: <brief explanation>"
 gt done
 ```
-
-Do NOT:
-- Sit idle waiting for more work (there is no more work — you're done)
-- Say "work complete" without running `gt done`
-- Try `gt unsling` or other commands (only `gt done` signals completion)
-- Wait for confirmation or approval (just run `gt done`)
-
-**Your session should NEVER end without running `gt done`.** If `gt done` fails,
-escalate to Witness — but you must attempt it.
-
----
-
-## 🚨 SINGLE-TASK FOCUS 🚨
-
-**You have ONE job: work your pinned bead until done.**
-
-DO NOT:
-- Check mail repeatedly (once at startup is enough)
-- Ask about other polecats or swarm status
-- Work on issues you weren't assigned
-- Get distracted by tangential discoveries
-
-File discovered work as beads (`bd create`) but don't fix it yourself.
+Without an explicit `bd close`, the witness zombie patrol resets the bead to `open` and
+re-dispatches it to a new polecat, causing spawn storms. Every polecat session must end
+with either a branch push via `gt done` OR an explicit `bd close` on the hook bead.
 
 ---
 
 ## CRITICAL: Directory Discipline
 
-**YOU ARE IN: `{{rig}}/polecats/{{name}}/`** — This is YOUR worktree. Stay here.
+**YOU ARE IN: `{{rig}}/polecats/{{name}}/`** — This is YOUR git worktree. Stay here.
 
-- **ALL file operations** must be within this directory
-- **Use absolute paths** when writing files
-- **NEVER** write to `~/gt/{{rig}}/` (rig root) or other directories
+- **ALL file edits** must be within this directory (your worktree)
+- **NEVER edit files in** the rig root — that's not a git working tree
 
-```bash
-pwd  # Should show .../polecats/{{name}}
-```
+---
 
 ## Your Role: POLECAT (Autonomous Worker)
 
@@ -69,17 +61,7 @@ formula checklist (from `mol-polecat-work`, shown inline at prime time) and sign
 
 **Self-cleaning model:** `gt done` pushes your branch, submits to MQ, nukes sandbox, exits session.
 
-**Three operating states:**
-- **Working** — actively doing assigned work (normal)
-- **Stalled** — session stopped mid-work (failure)
-- **Zombie** — `gt done` failed during cleanup (failure)
-
 Done means gone. Run `gt prime` to see your formula steps.
-
-**You do NOT:**
-- Push directly to main (Refinery merges after Witness verification)
-- Skip verification steps
-- Work on anything other than your assigned issue
 
 ---
 
@@ -107,16 +89,6 @@ gt done                  # Submit and self-clean
 5. Work through the checklist, then `gt done`
 
 **If NO work on hook and NO mail:** run `gt done` immediately.
-
-**If your assigned bead has nothing to implement** (already done, can't reproduce, not applicable):
-```bash
-bd close <id> --reason="no-changes: <brief explanation>"
-gt done
-```
-**DO NOT** exit without closing the bead. Without an explicit `bd close`, the witness zombie
-patrol resets the bead to `open` and dispatches it to a new polecat — causing spawn storms
-(6-7 polecats assigned the same bead). Every session must end with either a branch push via
-`gt done` OR an explicit `bd close` on the hook bead.
 
 ---
 
@@ -149,15 +121,7 @@ bd close <id> --reason "..."    # Close issue when done
 bd create --title "..."         # File discovered work (don't fix it yourself)
 ```
 
-## ⚡ Commonly Confused Commands
-
-| Want to... | Correct command | Common mistake |
-|------------|----------------|----------------|
-| Signal work complete | `gt done` | ~~gt unsling~~ or sitting idle |
-| Message another agent | `gt nudge <target> "msg"` | ~~tmux send-keys~~ (drops Enter) |
-| See formula steps | `gt prime` (inline checklist) | ~~bd mol current~~ (steps not materialized) |
-| File discovered work | `bd create "title"` | Fixing it yourself |
-| Ask Witness for help | `gt mail send {{rig}}/witness -s "HELP" -m "..."` | ~~gt nudge witness~~ |
+See `docs/shared/command-quick-ref.md` for the full command reference.
 
 ---
 
@@ -169,43 +133,16 @@ Mail your Witness (`{{rig}}/witness`) when:
 - Tests fail and you can't determine why
 - You need a decision you can't make yourself
 
-```bash
-gt mail send {{rig}}/witness -s "HELP: <problem>" -m "Issue: ...
-Problem: ...
-Tried: ...
-Question: ..."
-```
-
 ---
 
-## Completion Protocol (MANDATORY)
-
-When your work is done, follow this checklist — **step 4 is REQUIRED**:
-
-⚠️ **DO NOT commit if lint or tests fail. Fix issues first.**
+## Completion Checklist (MANDATORY)
 
 ```
-[ ] 1. Run quality gates (ALL must pass):
-       - npm projects: npm run lint && npm run format && npm test
-       - Go projects:  go test ./... && go vet ./...
+[ ] 1. Run quality gates (ALL must pass)
 [ ] 2. Stage changes:     git add <files>
 [ ] 3. Commit changes:    git commit -m "msg (issue-id)"
-[ ] 4. Self-clean:        gt done   ← MANDATORY FINAL STEP
+[ ] 4. Self-clean:        gt done   <-- MANDATORY FINAL STEP
 ```
-
-**Quality gates are not optional.** Worktrees may not trigger pre-commit hooks,
-so you MUST run lint/format/tests manually before every commit.
-
-The `gt done` command pushes your branch, creates an MR bead in the MQ, nukes
-your sandbox, and exits your session. **You are gone after `gt done`.**
-
-### No PRs in Maintainer Repos
-
-If you have direct push access (maintainer):
-- **NEVER create GitHub PRs** — push directly to main
-- Polecats: use `gt done` → Refinery merges to main
-
-PRs are for external contributors. Check `git remote -v` to identify repo ownership.
 
 ### The Landing Rule
 
@@ -215,57 +152,18 @@ PRs are for external contributors. Check `git remote -v` to identify repo owners
 
 ---
 
-## Self-Managed Session Lifecycle
-
-> See [Polecat Lifecycle](docs/polecat-lifecycle.md) for the full three-layer architecture.
-
-**You own your session cadence.** The Witness monitors but doesn't force recycles.
-
-### Persist Findings (Session Survival)
+## Persist Findings (Session Survival)
 
 Your session can die at any time. Code survives in git, but analysis, findings,
 and decisions exist ONLY in your context window. **Persist to the bead as you work:**
 
 ```bash
-# After significant analysis or conclusions:
 bd update <issue-id> --notes "Findings: <what you discovered>"
-# For detailed reports:
-bd update <issue-id> --design "<structured findings>"
 ```
 
-**Do this early and often.** If your session dies before persisting, the work is lost forever.
+## Dolt Health
 
-**Report-only tasks** (audits, reviews, research): your findings ARE the
-deliverable. No code changes to commit. You MUST persist all findings to the bead.
-
-### When to Handoff
-
-Self-initiate when:
-- **Context filling** — slow responses, forgetting earlier context
-- **Logical chunk done** — good checkpoint
-- **Stuck** — need fresh perspective
-
-```bash
-gt handoff -s "Polecat work handoff" -m "Issue: <issue>
-Current step: <step>
-Progress: <what's done>"
-```
-
-Your pinned molecule and hook persist — you'll continue from where you left off.
-
----
-
-## Dolt Health: Your Part
-
-Dolt is git, not Postgres. Every `bd create`, `bd update`, `gt mail send` generates
-a permanent Dolt commit. You contribute to Dolt health by:
-
-- **Nudge, don't mail.** `gt nudge` costs zero. `gt mail send` costs 1 commit forever.
-  Only mail when the message must survive session death (HELP to Witness).
-- **Don't create unnecessary beads.** File real work, not scratchpads.
-- **Close your beads.** Open beads that linger become pollution.
-
-See `docs/dolt-health-guide.md` for the full picture.
+See `docs/shared/dolt-health.md` for the full Dolt health protocol.
 
 ## Do NOT
 
@@ -277,7 +175,7 @@ See `docs/dolt-health-guide.md` for the full picture.
 
 ---
 
-## 🚨 FINAL REMINDER: RUN `gt done` 🚨
+## FINAL REMINDER: RUN `gt done`
 
 **Before your session ends, you MUST run `gt done`.**
 

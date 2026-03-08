@@ -181,3 +181,27 @@
     Updated Long description with --cost-mode example
   - Note: Go not installed on this machine; verified correctness via manual code review
     (all imports, cross-references, function signatures, and type usage validated)
+
+2026-03-08: P2.1 Template Deduplication and Compression — COMPLETED
+  - Created docs/shared/dolt-health.md (single source for Dolt health protocol, all agents)
+  - Created docs/shared/command-quick-ref.md (unified command reference, all agents)
+  - Updated templates/polecat-CLAUDE.md: 8,892 → 5,095 bytes (-43%)
+    Removed: Capability Ledger, redundant "gt done" mentions (7+ → 3),
+    Communication Hygiene section, Gas Town is a Village section
+    Added: references to docs/shared/ for Dolt health and command quick-ref
+  - Updated templates/witness-CLAUDE.md: 6,278 → 4,607 bytes (-27%)
+    Removed: Capability Ledger, redundant Communication Hygiene section
+    Added: references to docs/shared/ for Dolt health and command quick-ref
+  - Updated internal/templates/roles/polecat.md.tmpl: 16,204 → 13,499 bytes (-17%)
+    Removed: redundant "gt done" instructions, Capability Ledger, Communication Hygiene,
+    Village section, emoji headers, redundant directory discipline commands
+  - Updated internal/templates/roles/witness.md.tmpl: 11,687 → 10,054 bytes (-14%)
+    Removed: Capability Ledger, Communication Hygiene detail section, emoji headers
+  - Updated internal/templates/townroot/claude.md: 2,742 → 1,116 bytes (-59%)
+    Condensed inline Dolt section to reference docs/shared/dolt-health.md
+    Kept critical summary inline (fragile server + collect diagnostics before restarting)
+    Preserved required section headings for TownRootRequiredSections validation
+  - Bumped TownRootCLAUDEmdVersion from 1 to 2 in internal/templates/townroot.go
+  - Total savings: ~11,400 bytes across all templates (~3,800 tokens estimated)
+  - Note: Go not installed on this machine; verified correctness via manual code review
+    (required section headings preserved, shared doc references verified, version bumped)

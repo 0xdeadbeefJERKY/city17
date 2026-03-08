@@ -901,44 +901,56 @@ notifyWitness:
 	// Session stays alive, sandbox preserved, worktree synced to main for reuse.
 	// "done means idle" - not "done means dead".
 	isPolecat := false
+	coalescedNext := false
 	if roleInfo, err := GetRoleWithContext(cwd, townRoot); err == nil && roleInfo.Role == RolePolecat {
 		isPolecat = true
 
-		fmt.Printf("%s Sandbox preserved for reuse (persistent polecat)\n", style.Bold.Render("✓"))
-
-		if pushFailed || mrFailed {
-			fmt.Printf("%s Work needs recovery (push or MR failed) — session preserved\n", style.Bold.Render("⚠"))
+		// Coalesce queue check: if there are queued beads from a coalesced batch sling,
+		// dispatch the next one instead of transitioning to idle. This saves the full
+		// session setup overhead (~3,000 tokens) for each coalesced task.
+		if exitType != ExitEscalated && !pushFailed && !mrFailed {
+			coalescedNext = handleCoalesceQueueOnDone(cwd, townRoot, roleInfo.Rig, roleInfo.Polecat)
 		}
 
-		// Sync worktree to main so the polecat is ready for new assignments.
-		// Phase 3 of persistent-polecat-pool: DONE→IDLE syncs to main and deletes old branch.
-		// Non-fatal: if sync fails, the polecat is still IDLE and the Witness
-		// or next gt sling can handle the branch state.
-		if cwdAvailable && !pushFailed {
-			// Remember the old branch so we can delete it after switching
-			oldBranch := branch
+		if coalescedNext {
+			fmt.Printf("%s Continuing with next coalesced task (session preserved)\n", style.Bold.Render("✓"))
+		} else {
+			fmt.Printf("%s Sandbox preserved for reuse (persistent polecat)\n", style.Bold.Render("✓"))
 
-			fmt.Printf("%s Syncing worktree to %s...\n", style.Bold.Render("→"), defaultBranch)
-			if err := g.Checkout(defaultBranch); err != nil {
-				style.PrintWarning("could not checkout %s: %v (worktree stays on feature branch)", defaultBranch, err)
-			} else if err := g.Pull("origin", defaultBranch); err != nil {
-				style.PrintWarning("could not pull %s: %v (worktree on %s but may be stale)", defaultBranch, defaultBranch, err)
-			} else {
-				fmt.Printf("%s Worktree synced to %s\n", style.Bold.Render("✓"), defaultBranch)
+			if pushFailed || mrFailed {
+				fmt.Printf("%s Work needs recovery (push or MR failed) — session preserved\n", style.Bold.Render("⚠"))
 			}
 
-			// Delete the old polecat branch (non-fatal: cleanup only).
-			// This prevents stale branch accumulation from persistent polecats.
-			if oldBranch != "" && oldBranch != defaultBranch && oldBranch != "master" {
-				if err := g.DeleteBranch(oldBranch, true); err != nil {
-					style.PrintWarning("could not delete old branch %s: %v", oldBranch, err)
+			// Sync worktree to main so the polecat is ready for new assignments.
+			// Phase 3 of persistent-polecat-pool: DONE→IDLE syncs to main and deletes old branch.
+			// Non-fatal: if sync fails, the polecat is still IDLE and the Witness
+			// or next gt sling can handle the branch state.
+			if cwdAvailable && !pushFailed {
+				// Remember the old branch so we can delete it after switching
+				oldBranch := branch
+
+				fmt.Printf("%s Syncing worktree to %s...\n", style.Bold.Render("→"), defaultBranch)
+				if err := g.Checkout(defaultBranch); err != nil {
+					style.PrintWarning("could not checkout %s: %v (worktree stays on feature branch)", defaultBranch, err)
+				} else if err := g.Pull("origin", defaultBranch); err != nil {
+					style.PrintWarning("could not pull %s: %v (worktree on %s but may be stale)", defaultBranch, defaultBranch, err)
 				} else {
-					fmt.Printf("%s Deleted old branch %s\n", style.Bold.Render("✓"), oldBranch)
+					fmt.Printf("%s Worktree synced to %s\n", style.Bold.Render("✓"), defaultBranch)
+				}
+
+				// Delete the old polecat branch (non-fatal: cleanup only).
+				// This prevents stale branch accumulation from persistent polecats.
+				if oldBranch != "" && oldBranch != defaultBranch && oldBranch != "master" {
+					if err := g.DeleteBranch(oldBranch, true); err != nil {
+						style.PrintWarning("could not delete old branch %s: %v", oldBranch, err)
+					} else {
+						fmt.Printf("%s Deleted old branch %s\n", style.Bold.Render("✓"), oldBranch)
+					}
 				}
 			}
-		}
 
-		fmt.Printf("%s Polecat transitioned to IDLE — ready for new work\n", style.Bold.Render("✓"))
+			fmt.Printf("%s Polecat transitioned to IDLE — ready for new work\n", style.Bold.Render("✓"))
+		}
 	}
 
 	fmt.Println()

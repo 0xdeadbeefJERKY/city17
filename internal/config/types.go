@@ -281,6 +281,9 @@ type OperationalConfig struct {
 
 	// Handoff configures tiered context injection on session handoff.
 	Handoff *HandoffConfig `json:"handoff,omitempty"`
+
+	// Coalescing configures batch work coalescing (multiple small tasks in one polecat session).
+	Coalescing *CoalescingConfig `json:"coalescing,omitempty"`
 }
 
 // SessionThresholds configures session management timeouts.
@@ -547,6 +550,22 @@ type HandoffConfig struct {
 	// Supported: "role_template", "context_file", "command_reference"
 	// Default: ["role_template", "context_file"]
 	VoluntarySkipSections []string `json:"voluntary_skip_sections,omitempty"`
+}
+
+// CoalescingConfig configures batch work coalescing — grouping multiple small tasks
+// into a single polecat session to avoid per-task session setup overhead.
+type CoalescingConfig struct {
+	// Enabled controls whether --coalesce flag is honored (default: true).
+	Enabled *bool `json:"enabled,omitempty"`
+
+	// MaxTasksPerSession is the maximum number of tasks to coalesce into one session (default: 5).
+	MaxTasksPerSession *int `json:"max_tasks_per_session,omitempty"`
+
+	// EligibleSizes lists task sizes eligible for coalescing (default: ["small"]).
+	EligibleSizes []string `json:"eligible_sizes,omitempty"`
+
+	// CooldownBetweenTasks is the delay between finishing one task and starting the next (default: "10s").
+	CooldownBetweenTasks string `json:"cooldown_between_tasks,omitempty"`
 }
 
 // DefaultOperationalConfig returns an OperationalConfig with all defaults.

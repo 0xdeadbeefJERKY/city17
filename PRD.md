@@ -638,43 +638,61 @@ type CostEntry struct {
 
 ---
 
-#### P2.5: Batch Work Coalescing
+#### P2.5: Batch Work Coalescing ✅ COMPLETED
 
 **Problem**: When multiple beads are slung to the same rig, each spawns a separate polecat with full setup overhead (session creation, prime, branch setup). For small tasks, the overhead can exceed the work.
 
 **Solution**: Allow coalescing multiple small tasks into a single polecat session.
 
+**Status**: Implemented 2026-03-08. All components delivered:
+
 **Implementation**:
 
-1. Add task complexity estimation:
-   - Single-file changes: "small"
-   - Multi-file, single-module: "medium"
-   - Cross-module: "large"
-   - (Estimation by mayor or human at sling time via `--size small`)
+1. Add `--coalesce` flag to `gt sling`:
+   - Groups tasks for the same rig into a single polecat session
+   - First bead dispatched immediately via `executeSling()`
+   - Remaining beads queued in polecat's `coalesce-queue.json`
+   - After each `gt done`, next bead auto-dispatched from queue
 
-2. Add `--coalesce` flag to `gt sling`:
-   - Groups small tasks for the same rig
-   - Single polecat works through them sequentially
-   - One session setup, one branch per task, sequential implementation
-
-3. Add to TownSettings:
+2. Add to TownSettings (operational config):
 ```json
 {
   "coalescing": {
     "enabled": true,
     "max_tasks_per_session": 5,
     "eligible_sizes": ["small"],
-    "cooldown_between_tasks_seconds": 10
+    "cooldown_between_tasks": "10s"
   }
 }
 ```
 
+3. Auto-dispatch on `gt done`:
+   - After work completion, check coalesce queue before idle transition
+   - If queued beads exist: cook formula, hook bead, create branch, set state to working
+   - If queue empty: normal idle transition
+   - Skipped beads (closed/tombstone) auto-advanced
+   - Configurable cooldown between tasks (default 10s)
+
 **Estimated savings**: For batches of 5 small tasks: ~12,000 tokens saved (4 avoided session setups × 3,000 tokens each)
 
-**Files to modify**:
-- `internal/cmd/sling.go` — add coalescing logic
-- `internal/polecat/manager.go` — multi-task session support
-- `internal/config/types.go` — add `Coalescing` struct
+**Files modified**:
+- `internal/config/types.go` — added `CoalescingConfig` struct with Enabled, MaxTasksPerSession, EligibleSizes, CooldownBetweenTasks fields; added `Coalescing` field to `OperationalConfig`
+- `internal/config/operational.go` — added coalescing defaults (DefaultCoalescingEnabled=true, DefaultCoalescingMaxTasksPerSession=5, DefaultCoalescingCooldownBetween=10s), added 5 accessor methods (GetCoalescingConfig, EnabledV, MaxTasksPerSessionV, EligibleSizesV, CooldownBetweenTasksD)
+- New: `internal/cmd/coalesce.go` — `CoalesceQueueEntry`/`CoalesceQueue` types, queue CRUD (WriteCoalesceQueue, ReadCoalesceQueue, PopCoalesceQueue, RemoveCoalesceQueue, CoalesceQueueSize), `runCoalescedBatchSling()` dispatch function, `handleCoalesceQueueOnDone()` auto-dispatch on completion
+- `internal/cmd/sling.go` — added `--coalesce` flag, routing to `runCoalescedBatchSling()` in batch detection paths, updated help text
+- `internal/cmd/done.go` — integrated coalesce queue check after `updateAgentStateOnDone()`, dispatches next queued bead instead of transitioning to idle
+
+**Delivered**:
+- `CoalescingConfig` struct in `internal/config/types.go` with 4 configurable fields
+- 5 nil-safe accessor methods in `internal/config/operational.go` following existing patterns
+- File-based coalesce queue at `polecats/<name>/coalesce-queue.json` with atomic pop semantics
+- `runCoalescedBatchSling()` — spawns one polecat for first bead, queues remaining with formula/args/merge metadata
+- `handleCoalesceQueueOnDone()` — called in `gt done` after work completion, auto-hooks next bead with formula instantiation, convoy creation, branch creation, agent state update
+- Recursive skip for closed/tombstone beads in queue
+- Configurable cooldown between coalesced tasks (default 10s)
+- `--coalesce` flag on `gt sling` with help text and usage examples
+- Pre-cook formula once for all coalesced beads (batch optimization)
+- Max tasks limit enforcement with actionable error messages
 
 **Effort**: High (3-5 days)
 

@@ -298,3 +298,42 @@
     Outputs role identity + key commands in 2 lines vs full template at ~3000 tokens
   - Note: Go not installed on this machine; verified correctness via manual code review
     (all imports, cross-references, function signatures, and type usage validated)
+
+2026-03-08: P2.5 Batch Work Coalescing — COMPLETED
+  - Added CoalescingConfig struct to internal/config/types.go
+    (Enabled, MaxTasksPerSession, EligibleSizes, CooldownBetweenTasks)
+  - Added Coalescing field to OperationalConfig struct
+  - Added coalescing defaults to internal/config/operational.go
+    (DefaultCoalescingEnabled=true, DefaultCoalescingMaxTasksPerSession=5,
+    DefaultCoalescingCooldownBetween=10s)
+  - Added 5 nil-safe accessor methods in internal/config/operational.go:
+    GetCoalescingConfig(), EnabledV(), MaxTasksPerSessionV(),
+    EligibleSizesV(), CooldownBetweenTasksD()
+  - New file: internal/cmd/coalesce.go
+    CoalesceQueueEntry and CoalesceQueue types for queue serialization
+    Queue CRUD: WriteCoalesceQueue, ReadCoalesceQueue, PopCoalesceQueue,
+    RemoveCoalesceQueue, CoalesceQueueSize
+    File-based queue at polecats/<name>/coalesce-queue.json with atomic pop
+    runCoalescedBatchSling() — spawns one polecat for first bead, queues rest
+      Pre-cooks formula once, dispatches first via executeSling(), writes queue
+      Max tasks enforcement with actionable error messages
+    handleCoalesceQueueOnDone() — auto-dispatch on gt done completion
+      Pops next entry from queue, verifies bead dispatchable, cooks formula,
+      instantiates formula on bead, creates convoy, hooks bead, creates branch,
+      sets agent state to working; recursive skip for closed/tombstone beads
+      Configurable cooldown between tasks (default 10s)
+    resolveAgentBeadID() — resolves agent bead ID from agent path
+  - Modified internal/cmd/sling.go:
+    Added slingCoalesce bool flag (--coalesce)
+    Registered flag in init() with help text
+    Updated Long description with coalesce usage example
+    Routed batch detection paths to runCoalescedBatchSling() when --coalesce set
+    (both explicit-rig and auto-resolve paths)
+  - Modified internal/cmd/done.go:
+    Added coalescedNext bool to track coalesce dispatch
+    After updateAgentStateOnDone(), calls handleCoalesceQueueOnDone() for polecats
+    If coalesced next dispatched: skips idle transition, prints continuation message
+    If no queue or dispatch failed: falls through to normal idle transition
+    Guard: only attempts coalesce if exitType != ESCALATED and no push/MR failures
+  - Note: Go not installed on this machine; verified correctness via manual code review
+    (all imports, cross-references, function signatures, and type usage validated)

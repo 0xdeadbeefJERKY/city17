@@ -117,6 +117,13 @@ const (
 	DefaultHandoffFullPrimeEveryN = 10
 )
 
+// Coalescing defaults.
+const (
+	DefaultCoalescingEnabled            = true
+	DefaultCoalescingMaxTasksPerSession = 5
+	DefaultCoalescingCooldownBetween    = 10 * time.Second
+)
+
 // LoadOperationalConfig loads operational config from a town root.
 // Returns a valid (possibly empty) config — never nil, never errors.
 // Callers can use accessor methods that return defaults for nil sub-configs.
@@ -790,4 +797,46 @@ func (h *HandoffConfig) ShouldSkipSection(section string) bool {
 		}
 	}
 	return false
+}
+
+// --- Coalescing accessors ---
+
+// GetCoalescingConfig returns the coalescing config, never nil.
+func (c *OperationalConfig) GetCoalescingConfig() *CoalescingConfig {
+	if c != nil && c.Coalescing != nil {
+		return c.Coalescing
+	}
+	return &CoalescingConfig{}
+}
+
+// EnabledV returns whether coalescing is enabled.
+func (cc *CoalescingConfig) EnabledV() bool {
+	if cc != nil && cc.Enabled != nil {
+		return *cc.Enabled
+	}
+	return DefaultCoalescingEnabled
+}
+
+// MaxTasksPerSessionV returns the configured or default max tasks per session.
+func (cc *CoalescingConfig) MaxTasksPerSessionV() int {
+	if cc != nil && cc.MaxTasksPerSession != nil {
+		return *cc.MaxTasksPerSession
+	}
+	return DefaultCoalescingMaxTasksPerSession
+}
+
+// EligibleSizesV returns the configured or default eligible sizes.
+func (cc *CoalescingConfig) EligibleSizesV() []string {
+	if cc != nil && len(cc.EligibleSizes) > 0 {
+		return cc.EligibleSizes
+	}
+	return []string{"small"}
+}
+
+// CooldownBetweenTasksD returns the configured or default cooldown between coalesced tasks.
+func (cc *CoalescingConfig) CooldownBetweenTasksD() time.Duration {
+	if cc != nil {
+		return ParseDurationOrDefault(cc.CooldownBetweenTasks, DefaultCoalescingCooldownBetween)
+	}
+	return DefaultCoalescingCooldownBetween
 }

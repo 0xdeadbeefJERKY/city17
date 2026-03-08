@@ -97,10 +97,15 @@ The propulsion principle: if it's on your hook, YOU RUN IT.
 Batch Slinging:
   gt sling gt-abc gt-def gt-ghi gastown   # Sling multiple beads to a rig
   gt sling gt-abc gt-def gastown --max-concurrent 3  # Limit concurrent spawns
+  gt sling gt-abc gt-def gt-ghi gastown --coalesce   # Single polecat, sequential tasks
 
   When multiple beads are provided with a rig target, each bead gets its own
   polecat. This parallelizes work dispatch without running gt sling N times.
-  Use --max-concurrent to throttle spawn rate and prevent Dolt server overload.`,
+  Use --max-concurrent to throttle spawn rate and prevent Dolt server overload.
+
+  Use --coalesce to group tasks into a single polecat session. The first bead
+  is dispatched immediately; remaining beads are queued and auto-dispatched
+  after each 'gt done'. Saves ~3,000 tokens per avoided session setup.`,
 	Args: cobra.MinimumNArgs(1),
 	RunE: runSling,
 }
@@ -129,6 +134,7 @@ var (
 	slingBaseBranch    string // --base-branch: override base branch for polecat worktree
 	slingRalph         bool   // --ralph: enable Ralph Wiggum loop mode for multi-step workflows
 	slingFormula       string // --formula: override formula for dispatch (default: mol-polecat-work)
+	slingCoalesce      bool   // --coalesce: coalesce batch into single polecat session
 )
 
 func init() {
@@ -155,6 +161,7 @@ func init() {
 	slingCmd.Flags().StringVar(&slingBaseBranch, "base-branch", "", "Override base branch for polecat worktree (e.g., 'develop', 'release/v2')")
 	slingCmd.Flags().BoolVar(&slingRalph, "ralph", false, "Enable Ralph Wiggum loop mode (fresh context per step, for multi-step workflows)")
 	slingCmd.Flags().StringVar(&slingFormula, "formula", "", "Formula to apply (default: mol-polecat-work for polecat targets)")
+	slingCmd.Flags().BoolVar(&slingCoalesce, "coalesce", false, "Coalesce batch into single polecat session (tasks processed sequentially)")
 
 	slingCmd.AddCommand(slingRespawnResetCmd)
 	rootCmd.AddCommand(slingCmd)
@@ -302,6 +309,9 @@ func runSling(cmd *cobra.Command, args []string) (retErr error) {
 				}
 				return runBatchSchedule(beadIDs, rigName)
 			}
+			if slingCoalesce {
+				return runCoalescedBatchSling(beadIDs, rigName, townBeadsDir)
+			}
 			// Explicit rig: print tip about auto-resolve
 			fmt.Printf("  %s the rig can be auto-resolved from bead prefixes. "+
 				"You can omit <%s>.\n",
@@ -313,6 +323,9 @@ func runSling(cmd *cobra.Command, args []string) (retErr error) {
 			rigName, err := resolveRigFromBeadIDs(args, filepath.Dir(townBeadsDir))
 			if err != nil {
 				return err
+			}
+			if slingCoalesce {
+				return runCoalescedBatchSling(args, rigName, townBeadsDir)
 			}
 			return runBatchSling(args, rigName, townBeadsDir)
 		}

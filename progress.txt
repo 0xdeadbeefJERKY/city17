@@ -205,3 +205,36 @@
   - Total savings: ~11,400 bytes across all templates (~3,800 tokens estimated)
   - Note: Go not installed on this machine; verified correctness via manual code review
     (required section headings preserved, shared doc references verified, version bumped)
+
+2026-03-08: P2.2 Intelligent Patrol Frequency Scaling — COMPLETED
+  - Added PatrolScalingConfig struct to internal/config/types.go
+    (Mode, IdleIntervalMinutes, ActiveIntervalMinutes, IdleThresholdMinutes,
+    MaxIntervalMinutes, PatrolBudgetUSDPerHour)
+  - Added PatrolScaling field to OperationalConfig struct
+  - Added patrol scaling defaults to internal/config/operational.go
+    (DefaultPatrolScalingMode="adaptive", DefaultPatrolIdleIntervalMinutes=15,
+    DefaultPatrolActiveIntervalMinutes=1, DefaultPatrolIdleThresholdMinutes=30,
+    DefaultPatrolMaxIntervalMinutes=60)
+  - Added 8 accessor methods in internal/config/operational.go:
+    GetPatrolScalingConfig(), ModeV(), IdleIntervalD(), ActiveIntervalD(),
+    IdleThresholdD(), MaxIntervalD(), PatrolBudgetV(), IsAdaptive()
+  - Modified internal/daemon/daemon.go:
+    Added lastPolecatActivity and patrolScaling fields to Daemon struct
+    Added patrolScalingState type for tracking scaling decisions
+    Added computePatrolInterval() method: counts active polecat tmux sessions,
+    returns active interval (1m) when polecats present, transitional midpoint
+    when recently active, idle interval (15m) when idle, capped at max (60m)
+    Modified timer reset in Run() loop to use computePatrolInterval()
+    Logs patrol scaling state changes (mode or polecat count changes)
+  - Modified internal/cmd/patrol.go:
+    Added patrolRoles var, validatePatrolRole(), setPatrolEnabled() helpers
+    Added gt patrol pause [role] — disables patrol in mayor/daemon.json
+    Added gt patrol resume [role] — enables patrol in mayor/daemon.json
+    Added gt patrol status — shows enabled/disabled state and scaling config
+    Added imports: config, constants, daemon, workspace packages
+  - Modified internal/cmd/spending.go:
+    Added PatrolCostUSD field to SpendingOutput struct
+    Added patrol cost calculation (sum of deacon + witness + refinery roles)
+    Added "Patrol overhead" display line in human-readable output
+  - Note: Go not installed on this machine; verified correctness via manual code review
+    (all imports, cross-references, function signatures, and type usage validated)

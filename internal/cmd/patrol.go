@@ -11,7 +11,11 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/steveyegge/gastown/internal/config"
+	"github.com/steveyegge/gastown/internal/constants"
+	"github.com/steveyegge/gastown/internal/daemon"
 	"github.com/steveyegge/gastown/internal/style"
+	"github.com/steveyegge/gastown/internal/workspace"
 )
 
 var (
@@ -59,6 +63,9 @@ func init() {
 	patrolCmd.AddCommand(patrolDigestCmd)
 	patrolCmd.AddCommand(patrolNewCmd)
 	patrolCmd.AddCommand(patrolReportCmd)
+	patrolCmd.AddCommand(patrolPauseCmd)
+	patrolCmd.AddCommand(patrolResumeCmd)
+	patrolCmd.AddCommand(patrolStatusCmd)
 	rootCmd.AddCommand(patrolCmd)
 
 	// Patrol digest flags
@@ -352,6 +359,208 @@ func findExistingPatrolDigest(dateStr string) (string, error) {
 	}
 
 	return "", nil
+}
+
+// patrolRoles is the list of patrol roles that can be paused/resumed.
+var patrolRoles = []string{constants.RoleDeacon, constants.RoleWitness, constants.RoleRefinery}
+
+var patrolPauseCmd = &cobra.Command{
+	Use:   "pause [role]",
+	Short: "Pause patrol agents (deacon, witness, refinery)",
+	Long: `Pause patrol agents by disabling them in mayor/daemon.json.
+
+If a role is specified (deacon, witness, refinery), only that role is paused.
+If no role is specified, all three patrol roles are paused.
+
+Examples:
+  gt patrol pause            # Pause all patrol agents
+  gt patrol pause deacon     # Pause only the deacon
+  gt patrol pause witness    # Pause only the witness`,
+	Args: cobra.MaximumNArgs(1),
+	RunE: runPatrolPause,
+}
+
+var patrolResumeCmd = &cobra.Command{
+	Use:   "resume [role]",
+	Short: "Resume patrol agents (deacon, witness, refinery)",
+	Long: `Resume patrol agents by enabling them in mayor/daemon.json.
+
+If a role is specified (deacon, witness, refinery), only that role is resumed.
+If no role is specified, all three patrol roles are resumed.
+
+Examples:
+  gt patrol resume            # Resume all patrol agents
+  gt patrol resume deacon     # Resume only the deacon
+  gt patrol resume refinery   # Resume only the refinery`,
+	Args: cobra.MaximumNArgs(1),
+	RunE: runPatrolResume,
+}
+
+var patrolStatusCmd = &cobra.Command{
+	Use:   "status",
+	Short: "Show patrol agent status and scaling configuration",
+	Long: `Show current patrol enabled/disabled state and scaling configuration.
+
+Reads patrol config from mayor/daemon.json and scaling config from
+settings/config.json.
+
+Examples:
+  gt patrol status`,
+	RunE: runPatrolStatus,
+}
+
+// validatePatrolRole checks if a role string is a valid patrol role.
+func validatePatrolRole(role string) error {
+	for _, r := range patrolRoles {
+		if r == role {
+			return nil
+		}
+	}
+	return fmt.Errorf("invalid patrol role %q (valid: %s)", role, strings.Join(patrolRoles, ", "))
+}
+
+// setPatrolEnabled sets the Enabled flag for the specified roles.
+func setPatrolEnabled(cfg *daemon.DaemonPatrolConfig, roles []string, enabled bool) {
+	if cfg.Patrols == nil {
+		cfg.Patrols = &daemon.PatrolsConfig{}
+	}
+	for _, role := range roles {
+		switch role {
+		case constants.RoleDeacon:
+			if cfg.Patrols.Deacon == nil {
+				cfg.Patrols.Deacon = &daemon.PatrolConfig{}
+			}
+			cfg.Patrols.Deacon.Enabled = enabled
+		case constants.RoleWitness:
+			if cfg.Patrols.Witness == nil {
+				cfg.Patrols.Witness = &daemon.PatrolConfig{}
+			}
+			cfg.Patrols.Witness.Enabled = enabled
+		case constants.RoleRefinery:
+			if cfg.Patrols.Refinery == nil {
+				cfg.Patrols.Refinery = &daemon.PatrolConfig{}
+			}
+			cfg.Patrols.Refinery.Enabled = enabled
+		}
+	}
+}
+
+func runPatrolPause(cmd *cobra.Command, args []string) error {
+	townRoot, err := workspace.FindFromCwd()
+	if err != nil || townRoot == "" {
+		return fmt.Errorf("not in a Gas Town workspace")
+	}
+
+	var roles []string
+	if len(args) == 1 {
+		if err := validatePatrolRole(args[0]); err != nil {
+			return err
+		}
+		roles = []string{args[0]}
+	} else {
+		roles = patrolRoles
+	}
+
+	cfg := daemon.LoadPatrolConfig(townRoot)
+	if cfg == nil {
+		cfg = &daemon.DaemonPatrolConfig{
+			Type:    "daemon",
+			Version: 1,
+		}
+	}
+
+	setPatrolEnabled(cfg, roles, false)
+
+	if err := daemon.SavePatrolConfig(townRoot, cfg); err != nil {
+		return fmt.Errorf("saving patrol config: %w", err)
+	}
+
+	fmt.Printf("%s Paused patrol agents: %s\n",
+		style.Success.Render("✓"),
+		strings.Join(roles, ", "))
+	fmt.Printf("  %s Use %s to re-enable\n",
+		style.Dim.Render("→"),
+		style.Dim.Render("gt patrol resume"))
+
+	return nil
+}
+
+func runPatrolResume(cmd *cobra.Command, args []string) error {
+	townRoot, err := workspace.FindFromCwd()
+	if err != nil || townRoot == "" {
+		return fmt.Errorf("not in a Gas Town workspace")
+	}
+
+	var roles []string
+	if len(args) == 1 {
+		if err := validatePatrolRole(args[0]); err != nil {
+			return err
+		}
+		roles = []string{args[0]}
+	} else {
+		roles = patrolRoles
+	}
+
+	cfg := daemon.LoadPatrolConfig(townRoot)
+	if cfg == nil {
+		cfg = &daemon.DaemonPatrolConfig{
+			Type:    "daemon",
+			Version: 1,
+		}
+	}
+
+	setPatrolEnabled(cfg, roles, true)
+
+	if err := daemon.SavePatrolConfig(townRoot, cfg); err != nil {
+		return fmt.Errorf("saving patrol config: %w", err)
+	}
+
+	fmt.Printf("%s Resumed patrol agents: %s\n",
+		style.Success.Render("✓"),
+		strings.Join(roles, ", "))
+
+	return nil
+}
+
+func runPatrolStatus(cmd *cobra.Command, args []string) error {
+	townRoot, err := workspace.FindFromCwd()
+	if err != nil || townRoot == "" {
+		return fmt.Errorf("not in a Gas Town workspace")
+	}
+
+	cfg := daemon.LoadPatrolConfig(townRoot)
+
+	fmt.Printf("Patrol Status\n")
+	fmt.Printf("─────────────\n")
+
+	for _, role := range patrolRoles {
+		enabled := daemon.IsPatrolEnabled(cfg, role)
+		status := style.Success.Render("enabled")
+		if !enabled {
+			status = style.Dim.Render("disabled")
+		}
+		fmt.Printf("  %-10s %s\n", role, status)
+	}
+
+	// Show patrol scaling config
+	opCfg := config.LoadOperationalConfig(townRoot)
+	scaling := opCfg.GetPatrolScalingConfig()
+
+	fmt.Printf("\nPatrol Scaling\n")
+	fmt.Printf("──────────────\n")
+	fmt.Printf("  Mode:             %s\n", scaling.ModeV())
+	fmt.Printf("  Active interval:  %s\n", scaling.ActiveIntervalD())
+	fmt.Printf("  Idle interval:    %s\n", scaling.IdleIntervalD())
+	fmt.Printf("  Idle threshold:   %s\n", scaling.IdleThresholdD())
+	fmt.Printf("  Max interval:     %s\n", scaling.MaxIntervalD())
+	budget := scaling.PatrolBudgetV()
+	if budget > 0 {
+		fmt.Printf("  Budget:           $%.2f/hr\n", budget)
+	} else {
+		fmt.Printf("  Budget:           %s\n", style.Dim.Render("none"))
+	}
+
+	return nil
 }
 
 // deletePatrolDigests deletes ephemeral patrol digest beads for a target date.

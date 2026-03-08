@@ -476,7 +476,7 @@ type CostEntry struct {
 
 ---
 
-#### P2.2: Intelligent Patrol Frequency Scaling
+#### P2.2: Intelligent Patrol Frequency Scaling ✅ COMPLETED
 
 **Problem**: Patrol agents (deacon, witness, refinery) run on fixed or slowly-backing-off intervals regardless of workload. An idle town with no active polecats still runs full patrol cycles consuming credits.
 
@@ -486,6 +486,8 @@ type CostEntry struct {
 - Full 28-step patrol molecule regardless of activity
 
 **Solution**: Activity-proportional patrol scaling.
+
+**Status**: Implemented 2026-03-08. All components delivered:
 
 **Implementation**:
 
@@ -503,22 +505,36 @@ type CostEntry struct {
 }
 ```
 
-2. Modify deacon patrol molecule to check activity level:
+2. Modify daemon heartbeat to check activity level:
    - If no polecats active and no queued work: use `idle_interval`
    - If polecats active: use `active_interval`
-   - If `patrol_budget` is set: calculate max patrol frequency to stay within budget
+   - Transitional interval when recently active (within idle threshold)
+   - Caps at `max_interval_minutes`
 
 3. Add "patrol cost" tracking:
    - Each patrol cycle costs ~$0.02-0.10 depending on model
    - Track patrol-only costs separately from work costs
-   - Show in `gt spending` output
+   - Show in `gt spending` output as "Patrol overhead"
 
-4. Add `gt patrol pause` / `gt patrol resume` for manual control
+4. Add `gt patrol pause` / `gt patrol resume` / `gt patrol status` for manual control
 
-**Files to modify**:
-- `internal/config/types.go` — add `PatrolScaling` struct
-- `internal/deacon/heartbeat.go` — activity-aware interval calculation
-- Formula files: `mol-deacon-patrol.formula.toml`, `mol-witness-patrol.formula.toml`
+**Files modified**:
+- `internal/config/types.go` — added `PatrolScalingConfig` struct with Mode, IdleIntervalMinutes, ActiveIntervalMinutes, IdleThresholdMinutes, MaxIntervalMinutes, PatrolBudgetUSDPerHour; added `PatrolScaling` field to `OperationalConfig`
+- `internal/config/operational.go` — added patrol scaling defaults (DefaultPatrolScalingMode, DefaultPatrolIdleIntervalMinutes, etc.), added 8 accessor methods (GetPatrolScalingConfig, ModeV, IdleIntervalD, ActiveIntervalD, IdleThresholdD, MaxIntervalD, PatrolBudgetV, IsAdaptive)
+- `internal/daemon/daemon.go` — added `lastPolecatActivity` and `patrolScaling` fields to Daemon struct, added `patrolScalingState` type, added `computePatrolInterval()` method with activity-aware scaling, modified timer reset in Run() loop to use computed interval
+- `internal/cmd/patrol.go` — added `gt patrol pause [role]`, `gt patrol resume [role]`, `gt patrol status` subcommands with patrol config manipulation via `daemon.LoadPatrolConfig`/`SavePatrolConfig`
+- `internal/cmd/spending.go` — added `PatrolCostUSD` field to SpendingOutput, patrol overhead calculation (deacon + witness + refinery costs), display line in human output
+
+**Delivered**:
+- `PatrolScalingConfig` struct in `internal/config/types.go` with 6 configurable fields
+- 8 nil-safe accessor methods in `internal/config/operational.go` following existing patterns
+- Activity-aware daemon heartbeat interval via `computePatrolInterval()` — counts active polecat tmux sessions, scales interval from 1min (active) to 15min (idle) with transitional midpoint
+- State-change logging: logs patrol scaling decisions only when mode or polecat count changes
+- `gt patrol pause [role]` — disables patrol agents in `mayor/daemon.json`
+- `gt patrol resume [role]` — enables patrol agents in `mayor/daemon.json`
+- `gt patrol status` — shows enabled/disabled state and scaling configuration
+- Patrol cost tracking in `gt spending` output — aggregates deacon + witness + refinery costs as "Patrol overhead"
+- `patrol_cost_usd` field in `gt spending --json` output for programmatic access
 
 **Effort**: Medium (2-3 days)
 

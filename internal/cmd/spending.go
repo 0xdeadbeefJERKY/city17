@@ -47,14 +47,15 @@ func init() {
 
 // SpendingOutput is the JSON output structure for the spending command.
 type SpendingOutput struct {
-	TodayUSD    float64            `json:"today_usd"`
-	ByRole      map[string]float64 `json:"by_role,omitempty"`
-	ByRig       map[string]float64 `json:"by_rig,omitempty"`
-	Sessions    int                `json:"sessions"`
-	Limits      *SpendingLimits    `json:"limits,omitempty"`
-	Remaining   *SpendingRemaining `json:"remaining,omitempty"`
-	Forecast    *SpendingForecast  `json:"forecast,omitempty"`
-	LimitStatus string             `json:"limit_status"` // "ok", "warning", "exceeded"
+	TodayUSD      float64            `json:"today_usd"`
+	PatrolCostUSD float64            `json:"patrol_cost_usd,omitempty"` // deacon + witness + refinery
+	ByRole        map[string]float64 `json:"by_role,omitempty"`
+	ByRig         map[string]float64 `json:"by_rig,omitempty"`
+	Sessions      int                `json:"sessions"`
+	Limits        *SpendingLimits    `json:"limits,omitempty"`
+	Remaining     *SpendingRemaining `json:"remaining,omitempty"`
+	Forecast      *SpendingForecast  `json:"forecast,omitempty"`
+	LimitStatus   string             `json:"limit_status"` // "ok", "warning", "exceeded"
 }
 
 // SpendingLimits mirrors the configured limits for output.
@@ -113,6 +114,16 @@ func runSpending(cmd *cobra.Command, args []string) error {
 		Sessions:    len(entries),
 		LimitStatus: "ok",
 	}
+
+	// Calculate patrol overhead (deacon + witness + refinery)
+	patrolRoles := map[string]bool{"deacon": true, "witness": true, "refinery": true}
+	var patrolCost float64
+	for role, cost := range output.ByRole {
+		if patrolRoles[role] {
+			patrolCost += cost
+		}
+	}
+	output.PatrolCostUSD = patrolCost
 
 	hasAnyLimit := limitsConfig != nil && (limitsConfig.DailyLimitUSD > 0 || limitsConfig.WeeklyLimitUSD > 0 || limitsConfig.PerRigDailyLimitUSD > 0)
 	if hasAnyLimit {
@@ -276,6 +287,11 @@ func outputSpendingHuman(output SpendingOutput, limits *config.SpendingLimitsCon
 		for _, role := range roles {
 			fmt.Printf("    %-12s $%.2f\n", role, output.ByRole[role])
 		}
+	}
+
+	// Patrol overhead
+	if output.PatrolCostUSD > 0 {
+		fmt.Printf("\n  %s\n", style.Dim.Render(fmt.Sprintf("Patrol overhead: $%.2f (deacon + witness + refinery)", output.PatrolCostUSD)))
 	}
 
 	// By rig breakdown

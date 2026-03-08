@@ -95,6 +95,15 @@ const (
 	DefaultWebMaxBodyLen        = 100_000
 )
 
+// Patrol scaling defaults.
+const (
+	DefaultPatrolScalingMode           = "adaptive"
+	DefaultPatrolIdleIntervalMinutes   = 15
+	DefaultPatrolActiveIntervalMinutes = 1
+	DefaultPatrolIdleThresholdMinutes  = 30
+	DefaultPatrolMaxIntervalMinutes    = 60
+)
+
 // LoadOperationalConfig loads operational config from a town root.
 // Returns a valid (possibly empty) config — never nil, never errors.
 // Callers can use accessor methods that return defaults for nil sub-configs.
@@ -619,4 +628,67 @@ func (w *WebThresholds) MaxBodyLenV() int {
 		return *w.MaxBodyLen
 	}
 	return DefaultWebMaxBodyLen
+}
+
+// --- Patrol Scaling accessors ---
+
+// GetPatrolScalingConfig returns the patrol scaling config, never nil.
+func (c *OperationalConfig) GetPatrolScalingConfig() *PatrolScalingConfig {
+	if c != nil && c.PatrolScaling != nil {
+		return c.PatrolScaling
+	}
+	return &PatrolScalingConfig{}
+}
+
+// ModeV returns the configured or default patrol scaling mode.
+func (p *PatrolScalingConfig) ModeV() string {
+	if p != nil && p.Mode != "" {
+		return p.Mode
+	}
+	return DefaultPatrolScalingMode
+}
+
+// IdleIntervalD returns the configured or default idle patrol interval as a duration.
+func (p *PatrolScalingConfig) IdleIntervalD() time.Duration {
+	if p != nil && p.IdleIntervalMinutes > 0 {
+		return time.Duration(p.IdleIntervalMinutes) * time.Minute
+	}
+	return time.Duration(DefaultPatrolIdleIntervalMinutes) * time.Minute
+}
+
+// ActiveIntervalD returns the configured or default active patrol interval as a duration.
+func (p *PatrolScalingConfig) ActiveIntervalD() time.Duration {
+	if p != nil && p.ActiveIntervalMinutes > 0 {
+		return time.Duration(p.ActiveIntervalMinutes) * time.Minute
+	}
+	return time.Duration(DefaultPatrolActiveIntervalMinutes) * time.Minute
+}
+
+// IdleThresholdD returns the configured or default idle threshold as a duration.
+func (p *PatrolScalingConfig) IdleThresholdD() time.Duration {
+	if p != nil && p.IdleThresholdMinutes > 0 {
+		return time.Duration(p.IdleThresholdMinutes) * time.Minute
+	}
+	return time.Duration(DefaultPatrolIdleThresholdMinutes) * time.Minute
+}
+
+// MaxIntervalD returns the configured or default max patrol interval as a duration.
+func (p *PatrolScalingConfig) MaxIntervalD() time.Duration {
+	if p != nil && p.MaxIntervalMinutes > 0 {
+		return time.Duration(p.MaxIntervalMinutes) * time.Minute
+	}
+	return time.Duration(DefaultPatrolMaxIntervalMinutes) * time.Minute
+}
+
+// PatrolBudgetV returns the configured patrol budget per hour, or 0 (no limit).
+func (p *PatrolScalingConfig) PatrolBudgetV() float64 {
+	if p != nil {
+		return p.PatrolBudgetUSDPerHour
+	}
+	return 0
+}
+
+// IsAdaptive returns true if patrol scaling mode is "adaptive".
+func (p *PatrolScalingConfig) IsAdaptive() bool {
+	return p.ModeV() == "adaptive"
 }

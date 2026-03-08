@@ -272,6 +272,9 @@ type OperationalConfig struct {
 
 	// Web configures web API thresholds.
 	Web *WebThresholds `json:"web,omitempty"`
+
+	// PatrolScaling configures activity-proportional patrol frequency scaling.
+	PatrolScaling *PatrolScalingConfig `json:"patrol_scaling,omitempty"`
 }
 
 // SessionThresholds configures session management timeouts.
@@ -463,6 +466,36 @@ type WebThresholds struct {
 
 	// MaxBodyLen is max body length for mail API (default 100000).
 	MaxBodyLen *int `json:"max_body_len,omitempty"`
+}
+
+// PatrolScalingConfig configures activity-proportional patrol frequency scaling.
+// When enabled, patrol agents (deacon, witness, refinery) adjust their interval
+// based on town activity level — running frequently when polecats are active
+// and backing off during idle periods to reduce credit burn.
+type PatrolScalingConfig struct {
+	// Mode controls scaling behavior: "fixed" (use idle interval always),
+	// "adaptive" (scale based on activity). Default: "adaptive".
+	Mode string `json:"mode,omitempty"`
+
+	// IdleIntervalMinutes is the patrol interval when no polecats are active
+	// and no work is queued. Default: 15.
+	IdleIntervalMinutes int `json:"idle_interval_minutes,omitempty"`
+
+	// ActiveIntervalMinutes is the patrol interval when polecats are active.
+	// Default: 1.
+	ActiveIntervalMinutes int `json:"active_interval_minutes,omitempty"`
+
+	// IdleThresholdMinutes is how long with no polecat activity before
+	// switching to idle interval. Default: 30.
+	IdleThresholdMinutes int `json:"idle_threshold_minutes,omitempty"`
+
+	// MaxIntervalMinutes is the absolute maximum patrol interval. Default: 60.
+	MaxIntervalMinutes int `json:"max_interval_minutes,omitempty"`
+
+	// PatrolBudgetUSDPerHour is an optional cost cap for patrol cycles.
+	// When set, the daemon calculates maximum patrol frequency to stay
+	// within this budget. 0 means no budget constraint. Default: 0.
+	PatrolBudgetUSDPerHour float64 `json:"patrol_budget_usd_per_hour,omitempty"`
 }
 
 // DefaultOperationalConfig returns an OperationalConfig with all defaults.

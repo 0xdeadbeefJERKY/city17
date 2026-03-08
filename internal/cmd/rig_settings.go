@@ -330,7 +330,8 @@ func setNestedValue(obj interface{}, keyPath string, value interface{}) error {
 				validKeys := []string{
 					"type", "version",
 					"merge_queue", "theme", "namepool", "crew", "workflow",
-					"runtime", "agent", "agents", "role_agents",
+					"runtime", "agent", "agents", "role_agents", "worker_agents",
+					"cost_tier", "max_polecats", "spending_limits", "operational",
 				}
 				return fmt.Errorf("unknown key %q (valid top-level keys: %s)", keyPath, strings.Join(validKeys, ", "))
 			}

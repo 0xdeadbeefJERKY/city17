@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/steveyegge/gastown/internal/constants"
+	"github.com/steveyegge/gastown/internal/scheduler/capacity"
 )
 
 // resolveConfigMu serializes agent config resolution across all callers.
@@ -1001,6 +1002,122 @@ func SaveTownSettings(path string, settings *TownSettings) error {
 	}
 
 	return nil
+}
+
+// MergeSettingsForRig returns a TownSettings with rig-level overrides applied.
+// The returned settings represent the effective configuration for the given rig.
+// Rig-level settings override town-level settings using a shallow merge strategy:
+// - Simple fields (CostTier, MaxPolecats) replace town values if set
+// - Struct pointers (SpendingLimits, Operational) use rig values if non-nil
+// - For Operational, rig sub-configs override town sub-configs (not individual fields)
+func MergeSettingsForRig(townRoot, rigPath string) *TownSettings {
+	townSettings, err := LoadOrCreateTownSettings(TownSettingsPath(townRoot))
+	if err != nil {
+		townSettings = NewTownSettings()
+	}
+
+	rigSettings, err := LoadRigSettings(RigSettingsPath(rigPath))
+	if err != nil || rigSettings == nil {
+		return townSettings
+	}
+
+	// Create a shallow copy to avoid mutating the original
+	merged := *townSettings
+
+	// Override cost tier
+	if rigSettings.CostTier != "" {
+		merged.CostTier = rigSettings.CostTier
+	}
+
+	// Override max polecats (per-rig limit)
+	if rigSettings.MaxPolecats != nil {
+		if merged.Scheduler == nil {
+			merged.Scheduler = &capacity.SchedulerConfig{}
+		}
+		// Create a copy of scheduler config to avoid mutating original
+		schedCopy := *merged.Scheduler
+		schedCopy.MaxPolecats = rigSettings.MaxPolecats
+		merged.Scheduler = &schedCopy
+	}
+
+	// Override spending limits
+	if rigSettings.SpendingLimits != nil {
+		if merged.SpendingLimits == nil {
+			merged.SpendingLimits = DefaultSpendingLimitsConfig()
+		}
+		spendCopy := *merged.SpendingLimits
+		if rigSettings.SpendingLimits.DailyLimitUSD > 0 {
+			spendCopy.PerRigDailyLimitUSD = rigSettings.SpendingLimits.DailyLimitUSD
+		}
+		if rigSettings.SpendingLimits.WarningThresholdPct > 0 {
+			spendCopy.WarningThresholdPct = rigSettings.SpendingLimits.WarningThresholdPct
+		}
+		if rigSettings.SpendingLimits.ActionOnLimit != "" {
+			spendCopy.ActionOnLimit = rigSettings.SpendingLimits.ActionOnLimit
+		}
+		merged.SpendingLimits = &spendCopy
+	}
+
+	// Deep merge operational config (rig sub-configs override town sub-configs)
+	if rigSettings.Operational != nil {
+		merged.Operational = mergeOperationalConfig(merged.Operational, rigSettings.Operational)
+	}
+
+	return &merged
+}
+
+// mergeOperationalConfig merges rig-level operational overrides into town-level config.
+// Non-nil rig sub-configs replace the corresponding town sub-configs entirely.
+func mergeOperationalConfig(town, rig *OperationalConfig) *OperationalConfig {
+	if town == nil {
+		return rig
+	}
+	if rig == nil {
+		return town
+	}
+
+	// Copy town config as base
+	merged := *town
+
+	// Override each sub-config if rig provides it
+	if rig.Session != nil {
+		merged.Session = rig.Session
+	}
+	if rig.Nudge != nil {
+		merged.Nudge = rig.Nudge
+	}
+	if rig.Daemon != nil {
+		merged.Daemon = rig.Daemon
+	}
+	if rig.Deacon != nil {
+		merged.Deacon = rig.Deacon
+	}
+	if rig.Polecat != nil {
+		merged.Polecat = rig.Polecat
+	}
+	if rig.Dolt != nil {
+		merged.Dolt = rig.Dolt
+	}
+	if rig.Mail != nil {
+		merged.Mail = rig.Mail
+	}
+	if rig.Web != nil {
+		merged.Web = rig.Web
+	}
+	if rig.PatrolScaling != nil {
+		merged.PatrolScaling = rig.PatrolScaling
+	}
+	if rig.IdleManagement != nil {
+		merged.IdleManagement = rig.IdleManagement
+	}
+	if rig.Handoff != nil {
+		merged.Handoff = rig.Handoff
+	}
+	if rig.Coalescing != nil {
+		merged.Coalescing = rig.Coalescing
+	}
+
+	return &merged
 }
 
 // ResolveAgentConfig resolves the agent configuration for a rig.

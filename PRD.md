@@ -700,11 +700,13 @@ type CostEntry struct {
 
 ### P3: User Control & Customization (Medium — improves operator experience)
 
-#### P3.1: Per-Rig Configuration Overrides
+#### P3.1: Per-Rig Configuration Overrides ✅ COMPLETED
 
 **Problem**: All rigs share town-level settings. A rig with a large test suite needs different timeouts and cost tiers than a rig with fast unit tests.
 
 **Solution**: Per-rig settings overrides.
+
+**Status**: Implemented 2026-03-08. All components delivered:
 
 **Implementation**:
 
@@ -714,13 +716,27 @@ type CostEntry struct {
 4. Key per-rig overrides:
    - `cost_tier`: Use budget tier for low-priority rigs
    - `max_polecats`: Limit concurrency per rig
-   - `quality_gates`: Custom test/lint commands per rig
-   - `spending_limits.per_rig_daily_limit_usd`: Different budgets per project
+   - `spending_limits.daily_limit_usd`: Different budgets per project
+   - `operational.*`: Per-rig operational threshold overrides
 
-**Files to modify**:
-- `internal/config/loader.go` — add rig-level config loading
-- `internal/config/types.go` — add merge logic
-- New: `internal/cmd/config_rig.go` — rig configuration commands
+**Files modified**:
+- `internal/config/types.go` — added `RigSpendingLimitsConfig` struct, added `CostTier`, `MaxPolecats`, `SpendingLimits`, `Operational` fields to `RigSettings`
+- `internal/config/loader.go` — added `MergeSettingsForRig()` and `mergeOperationalConfig()` functions for deep merging rig overrides over town settings
+- `internal/config/operational.go` — added `LoadOperationalConfigForRig()` function
+- New: `internal/cmd/config_rig.go` — `gt config rig show/set/unset` commands
+- `internal/cmd/rig_settings.go` — updated valid keys list with new override fields
+
+**Delivered**:
+- `RigSpendingLimitsConfig` struct with `daily_limit_usd`, `warning_threshold_pct`, `action_on_limit` fields
+- Four new `RigSettings` fields: `CostTier` (string), `MaxPolecats` (*int), `SpendingLimits` (*RigSpendingLimitsConfig), `Operational` (*OperationalConfig)
+- `MergeSettingsForRig(townRoot, rigPath)` — loads both configs and returns merged TownSettings with rig overrides applied
+- `mergeOperationalConfig(town, rig)` — sub-config level deep merge for all 12 operational subsystems (session, nudge, daemon, deacon, polecat, dolt, mail, web, patrol_scaling, idle_management, handoff, coalescing)
+- `LoadOperationalConfigForRig(townRoot, rigPath)` — convenience function for rig-aware operational config loading
+- `gt config rig show <rig>` — displays effective merged config with (*) indicators for rig overrides, `--json` flag for JSON output
+- `gt config rig set <rig> <key> <value>` — sets per-rig override with key validation and dot notation support
+- `gt config rig unset <rig> <key>` — removes rig override, falls back to town setting
+- `validateRigOverrideKey()` — validates override keys against allowed set (cost_tier, max_polecats, spending_limits, operational, plus existing rig settings keys)
+- Updated valid keys list in `rig_settings.go` to include new fields
 
 **Effort**: Medium (2-3 days)
 

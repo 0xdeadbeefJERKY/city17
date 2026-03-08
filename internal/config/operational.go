@@ -136,6 +136,16 @@ func LoadOperationalConfig(townRoot string) *OperationalConfig {
 	return ts.Operational
 }
 
+// LoadOperationalConfigForRig loads operational config with rig-level overrides applied.
+// Returns a valid (possibly empty) config — never nil.
+func LoadOperationalConfigForRig(townRoot, rigPath string) *OperationalConfig {
+	merged := MergeSettingsForRig(townRoot, rigPath)
+	if merged == nil || merged.Operational == nil {
+		return &OperationalConfig{}
+	}
+	return merged.Operational
+}
+
 // --- Accessor methods ---
 // Each method reads from config with fallback to the compiled-in default.
 // Nil-safe: works when OperationalConfig or any sub-struct is nil.

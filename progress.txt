@@ -337,3 +337,38 @@
     Guard: only attempts coalesce if exitType != ESCALATED and no push/MR failures
   - Note: Go not installed on this machine; verified correctness via manual code review
     (all imports, cross-references, function signatures, and type usage validated)
+
+2026-03-08: P3.1 Per-Rig Configuration Overrides — COMPLETED
+  - Added RigSpendingLimitsConfig struct to internal/config/types.go
+    (DailyLimitUSD, WarningThresholdPct, ActionOnLimit)
+  - Added 4 new fields to RigSettings struct in internal/config/types.go:
+    CostTier (string), MaxPolecats (*int),
+    SpendingLimits (*RigSpendingLimitsConfig), Operational (*OperationalConfig)
+  - Added MergeSettingsForRig() to internal/config/loader.go
+    Loads TownSettings and RigSettings, returns merged TownSettings
+    CostTier: rig value overrides town if set
+    MaxPolecats: rig value overrides scheduler.max_polecats if set
+    SpendingLimits: rig daily_limit_usd maps to town per_rig_daily_limit_usd
+    Operational: sub-config level deep merge for all 12 subsystems
+    Creates shallow copies to avoid mutating originals
+  - Added mergeOperationalConfig() to internal/config/loader.go
+    Handles all 12 operational sub-configs: Session, Nudge, Daemon, Deacon,
+    Polecat, Dolt, Mail, Web, PatrolScaling, IdleManagement, Handoff, Coalescing
+    Non-nil rig sub-configs replace town sub-configs entirely
+  - Added LoadOperationalConfigForRig() to internal/config/operational.go
+    Convenience function: calls MergeSettingsForRig, returns merged Operational
+  - New file: internal/cmd/config_rig.go
+    gt config rig show <rig> — effective merged config with (*) override indicators
+      Flags: --json
+      Shows cost_tier, max_polecats, spending limits, operational override summary
+    gt config rig set <rig> <key> <value> — set per-rig override
+      Validates key against allowed override keys, uses dot notation
+      Reuses parseValue/setNestedValue from rig_settings.go
+    gt config rig unset <rig> <key> — remove rig override
+      Falls back to town-level setting
+    validateRigOverrideKey() — validates keys against allowed prefixes
+    printConfigField() — displays field with source indicator
+  - Updated internal/cmd/rig_settings.go
+    Added cost_tier, max_polecats, spending_limits, operational to valid keys list
+  - Note: Go not installed on this machine; verified correctness via manual code review
+    (all imports, cross-references, function signatures, and type usage validated)

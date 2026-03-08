@@ -158,6 +158,23 @@ func DefaultSpendingLimitsConfig() *SpendingLimitsConfig {
 	}
 }
 
+// RigSpendingLimitsConfig configures per-rig spending limits.
+// These override the town-level per_rig_daily_limit_usd for this specific rig.
+type RigSpendingLimitsConfig struct {
+	// DailyLimitUSD is the maximum daily spend for this specific rig.
+	// 0 means use the town-level per_rig_daily_limit_usd setting.
+	DailyLimitUSD float64 `json:"daily_limit_usd,omitempty"`
+
+	// WarningThresholdPct is the percentage of the limit at which a warning is emitted.
+	// 0 means use the town-level warning_threshold_pct setting.
+	WarningThresholdPct int `json:"warning_threshold_pct,omitempty"`
+
+	// ActionOnLimit defines what happens when this rig's spending limit is breached.
+	// Values: "pause_autonomous", "pause_all", "warn_only", "kill_all".
+	// Empty means use the town-level action_on_limit setting.
+	ActionOnLimit string `json:"action_on_limit,omitempty"`
+}
+
 // NewTownSettings creates a new TownSettings with defaults.
 func NewTownSettings() *TownSettings {
 	return &TownSettings{
@@ -758,6 +775,25 @@ type RigSettings struct {
 	// Takes precedence over RoleAgents["crew"] but is overridden by explicit --agent flags.
 	// Example: {"denali": "codex", "glacier": "gemini"}
 	WorkerAgents map[string]string `json:"worker_agents,omitempty"`
+
+	// CostTier is a per-rig cost tier override.
+	// Values: "standard", "economy", "budget".
+	// Overrides the town-level cost_tier for this rig.
+	// Empty means use the town-level cost_tier setting.
+	CostTier string `json:"cost_tier,omitempty"`
+
+	// MaxPolecats is the per-rig max concurrent polecats.
+	// Overrides town-level scheduler.max_polecats for this rig.
+	// nil means use the town-level setting.
+	MaxPolecats *int `json:"max_polecats,omitempty"`
+
+	// SpendingLimits configures per-rig spending limits.
+	// Overrides town-level per_rig_daily_limit_usd with a rig-specific value.
+	SpendingLimits *RigSpendingLimitsConfig `json:"spending_limits,omitempty"`
+
+	// Operational configures per-rig operational threshold overrides.
+	// Deep-merged over town-level operational config.
+	Operational *OperationalConfig `json:"operational,omitempty"`
 }
 
 // CrewConfig represents crew workspace settings for a rig.

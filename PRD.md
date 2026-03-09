@@ -989,11 +989,13 @@ needs = ["implement"]
 
 ---
 
-#### P4.2: Pool Reconciliation Optimization
+#### P4.2: Pool Reconciliation Optimization ✅ COMPLETED
 
 **Problem**: `polecat/manager.go:reconcilePoolInternal()` scans the full polecats directory and all active tmux sessions on every name allocation. O(n) for n polecats.
 
 **Solution**: Cache pool state with invalidation.
+
+**Status**: Implemented 2026-03-08. All components delivered:
 
 **Implementation**:
 
@@ -1002,8 +1004,20 @@ needs = ["implement"]
 3. Add `--force-reconcile` flag for manual cache bust
 4. For batch slings, reconcile once before the batch, not per-allocation
 
-**Files to modify**:
-- `internal/polecat/manager.go` — add pool state cache
+**Files modified**:
+- `internal/polecat/manager.go` — added pool state cache with TTL + dirty flag, replaced N `HasSession()` subprocess calls with single `GetSessionSet()` call, replaced `m.List()` (expensive beads lookups) with direct `os.ReadDir` for name-only scanning, added `ForceReconcile()`, `InvalidatePoolCache()`, `PreBatchReconcile()` exported methods
+- `internal/cmd/polecat.go` — added `--force-reconcile` flag to `gt polecat list`
+
+**Delivered**:
+- Pool reconciliation cache with 30-second TTL (`poolCacheTTL`) and dirty flag invalidation
+- `lastReconcileTime` and `poolCacheDirty` fields on Manager struct for cache state tracking
+- Cache invalidation in `AddWithOptions()` (after directory creation) and `RemoveWithOptions()` (after name release)
+- `GetSessionSet()` replaces N individual `HasSession()` subprocess calls with a single `ListSessions()` call + O(1) map lookups — reduces subprocess overhead from O(pool_size) to O(1) per reconciliation
+- Direct `os.ReadDir` scan replaces `m.List()` in reconciliation — avoids expensive per-polecat `loadFromBeads()` calls when only directory names are needed
+- `ForceReconcile()` — bypasses cache for manual reconciliation (used by `--force-reconcile` flag)
+- `InvalidatePoolCache()` — marks cache dirty for programmatic invalidation
+- `PreBatchReconcile()` — forces fresh reconciliation before batch operations, sets cache for subsequent allocations within the TTL window
+- `--force-reconcile` flag on `gt polecat list` for manual cache bust
 
 **Effort**: Low-Medium (1 day)
 

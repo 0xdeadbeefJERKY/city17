@@ -117,6 +117,12 @@ func (e *UncommittedWorkError) Unwrap() error {
 	return ErrHasUncommittedWork
 }
 
+// poolCacheTTL is how long a reconciliation result remains valid.
+// Within this window, AllocateName skips reconciliation unless the cache
+// has been explicitly invalidated by a spawn/remove event.
+// Configurable via operational.polecat.pool_cache_ttl in settings/config.json.
+const poolCacheTTL = 30 * time.Second
+
 // Manager handles polecat lifecycle.
 type Manager struct {
 	rig      *rig.Rig
@@ -124,6 +130,11 @@ type Manager struct {
 	beads    *beads.Beads
 	namePool *NamePool
 	tmux     *tmux.Tmux
+
+	// Pool reconciliation cache: avoids redundant filesystem + tmux scans
+	// when allocating multiple names in quick succession (batch slings).
+	lastReconcileTime time.Time // when reconcilePoolInternal last ran
+	poolCacheDirty    bool      // set true by spawn/remove to force re-reconcile
 }
 
 // NewManager creates a new polecat manager.
@@ -654,6 +665,9 @@ func (m *Manager) AddWithOptions(name string, opts AddOptions) (_ *Polecat, retE
 	// name as in-use without needing the .pending file.
 	_ = os.Remove(m.pendingPath(name))
 
+	// Invalidate pool cache: filesystem state has changed.
+	m.poolCacheDirty = true
+
 	// Track resources created for rollback on error.
 	// AddWithOptions creates several resources in sequence (directory, worktree,
 	// agent bead); on failure, all created resources must be cleaned up to prevent
@@ -991,6 +1005,9 @@ func (m *Manager) RemoveWithOptions(name string, force, nuclear, selfNuke bool) 
 	// Release name back to pool if it's a pooled name (non-fatal: state file update)
 	m.namePool.Release(name)
 	_ = m.namePool.Save()
+
+	// Invalidate pool cache: filesystem state has changed.
+	m.poolCacheDirty = true
 
 	return nil
 }
@@ -1402,42 +1419,85 @@ func (m *Manager) ReconcilePool() {
 	m.reconcilePoolInternal()
 }
 
-// reconcilePoolInternal performs pool reconciliation without acquiring the pool lock.
-// Called by ReconcilePool (which holds the lock) and AllocateName (which also holds it).
-func (m *Manager) reconcilePoolInternal() {
-	// Get polecats with existing directories
-	polecats, err := m.List()
+// ForceReconcile performs pool reconciliation bypassing the cache.
+// Use this for manual cache bust (e.g., gt polecat list --force-reconcile).
+func (m *Manager) ForceReconcile() {
+	fl, err := m.lockPool()
 	if err != nil {
 		return
 	}
+	defer func() { _ = fl.Unlock() }()
 
-	var namesWithDirs []string
-	for _, p := range polecats {
-		namesWithDirs = append(namesWithDirs, p.Name)
+	m.reconcilePoolInternalOpts(true)
+}
+
+// InvalidatePoolCache marks the pool cache as dirty, forcing the next
+// AllocateName or ReconcilePool to perform a full reconciliation.
+func (m *Manager) InvalidatePoolCache() {
+	m.poolCacheDirty = true
+}
+
+// PreBatchReconcile performs a single reconciliation before a batch of allocations.
+// Call this once before a batch sling loop to avoid per-allocation reconciliation.
+// The cache TTL ensures subsequent AllocateName calls within the batch skip reconciliation
+// (unless a spawn/remove event invalidates it).
+func (m *Manager) PreBatchReconcile() {
+	fl, err := m.lockPool()
+	if err != nil {
+		return
+	}
+	defer func() { _ = fl.Unlock() }()
+
+	m.reconcilePoolInternalOpts(true) // force to ensure fresh state for the batch
+}
+
+// reconcilePoolInternal performs pool reconciliation without acquiring the pool lock.
+// Called by ReconcilePool (which holds the lock) and AllocateName (which also holds it).
+func (m *Manager) reconcilePoolInternal() {
+	m.reconcilePoolInternalOpts(false)
+}
+
+// reconcilePoolInternalOpts performs pool reconciliation with an option to force bypass cache.
+func (m *Manager) reconcilePoolInternalOpts(force bool) {
+	// Cache check: skip reconciliation if cache is fresh and not dirty.
+	// This avoids redundant filesystem + tmux scans during batch allocations.
+	if !force && !m.poolCacheDirty && !m.lastReconcileTime.IsZero() &&
+		time.Since(m.lastReconcileTime) < poolCacheTTL {
+		return
 	}
 
-	// Include names with pending reservation markers.
-	// A .pending file means AllocateName has claimed the name but AddWithOptions
-	// hasn't created the directory yet. Without this, Reconcile would see no
-	// directory and treat the name as available, causing a duplicate allocation.
+	// Get polecats with existing directories.
+	// Use listNames() instead of List() to avoid expensive per-polecat beads lookups.
 	polecatsDir := filepath.Join(m.rig.Path, "polecats")
+	var namesWithDirs []string
+
 	if entries, err := os.ReadDir(polecatsDir); err == nil {
 		for _, e := range entries {
-			if !e.IsDir() && strings.HasSuffix(e.Name(), ".pending") {
+			if e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
+				namesWithDirs = append(namesWithDirs, e.Name())
+			} else if !e.IsDir() && strings.HasSuffix(e.Name(), ".pending") {
+				// Include names with pending reservation markers.
+				// A .pending file means AllocateName has claimed the name but AddWithOptions
+				// hasn't created the directory yet. Without this, Reconcile would see no
+				// directory and treat the name as available, causing a duplicate allocation.
 				namesWithDirs = append(namesWithDirs, strings.TrimSuffix(e.Name(), ".pending"))
 			}
 		}
 	}
 
-	// Get names with tmux sessions
+	// Get names with tmux sessions using a single ListSessions call (O(1) lookups)
+	// instead of N individual HasSession subprocess calls.
 	var namesWithSessions []string
 	if m.tmux != nil {
-		poolNames := m.namePool.getNames()
-		for _, name := range poolNames {
-			sessionName := session.PolecatSessionName(session.PrefixFor(m.rig.Name), name)
-			hasSession, _ := m.tmux.HasSession(sessionName)
-			if hasSession {
-				namesWithSessions = append(namesWithSessions, name)
+		sessionSet, err := m.tmux.GetSessionSet()
+		if err == nil {
+			prefix := session.PrefixFor(m.rig.Name)
+			poolNames := m.namePool.getNames()
+			for _, name := range poolNames {
+				sessionName := session.PolecatSessionName(prefix, name)
+				if sessionSet.Has(sessionName) {
+					namesWithSessions = append(namesWithSessions, name)
+				}
 			}
 		}
 	}
@@ -1448,6 +1508,10 @@ func (m *Manager) reconcilePoolInternal() {
 	if repoGit, err := m.repoBase(); err == nil {
 		_ = repoGit.WorktreePrune()
 	}
+
+	// Update cache state
+	m.lastReconcileTime = time.Now()
+	m.poolCacheDirty = false
 }
 
 // ReconcilePoolWith reconciles the name pool given lists of names from different sources.

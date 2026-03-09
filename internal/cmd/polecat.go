@@ -22,10 +22,11 @@ import (
 
 // Polecat command flags
 var (
-	polecatListJSON  bool
-	polecatListAll   bool
-	polecatForce     bool
-	polecatRemoveAll bool
+	polecatListJSON           bool
+	polecatListAll            bool
+	polecatListForceReconcile bool
+	polecatForce              bool
+	polecatRemoveAll          bool
 )
 
 var polecatCmd = &cobra.Command{
@@ -326,6 +327,7 @@ func init() {
 	// List flags
 	polecatListCmd.Flags().BoolVar(&polecatListJSON, "json", false, "Output as JSON")
 	polecatListCmd.Flags().BoolVar(&polecatListAll, "all", false, "List polecats in all rigs")
+	polecatListCmd.Flags().BoolVar(&polecatListForceReconcile, "force-reconcile", false, "Force pool reconciliation, bypassing cache")
 
 	// Remove flags
 	polecatRemoveCmd.Flags().BoolVarP(&polecatForce, "force", "f", false, "Force removal, bypassing checks")
@@ -433,6 +435,11 @@ func runPolecatList(cmd *cobra.Command, args []string) error {
 		polecatGit := git.NewGit(r.Path)
 		mgr := polecat.NewManager(r, polecatGit, t)
 		polecatMgr := polecat.NewSessionManager(t, r)
+
+		// Force reconciliation if requested (bypasses cache)
+		if polecatListForceReconcile {
+			mgr.ForceReconcile()
+		}
 
 		polecats, err := mgr.List()
 		if err != nil {

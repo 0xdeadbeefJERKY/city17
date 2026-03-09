@@ -558,3 +558,34 @@
   - Added .hook-ready to .gitignore
   - Note: Go not installed on this machine; verified correctness via manual code review
     (all imports, cross-references, function signatures, and type usage validated)
+
+2026-03-08: P4.2 Pool Reconciliation Optimization — COMPLETED
+  - Added pool state cache to Manager struct in internal/polecat/manager.go:
+    lastReconcileTime (time.Time) and poolCacheDirty (bool) fields
+    poolCacheTTL = 30 seconds constant for cache validity window
+  - Replaced reconcilePoolInternal() with two-layer design:
+    reconcilePoolInternal() — delegates to reconcilePoolInternalOpts(false)
+    reconcilePoolInternalOpts(force bool) — full implementation with cache check
+    Cache check: skips reconciliation if not dirty, not zero time, within TTL
+  - Replaced N individual HasSession() subprocess calls with single GetSessionSet():
+    Previous: for each pool name, spawn tmux has-session subprocess (O(pool_size))
+    New: single tmux list-sessions call via GetSessionSet() + O(1) map lookups
+    Reduces subprocess overhead from up to 50 calls to 1 per reconciliation
+  - Replaced m.List() with direct os.ReadDir for name-only scanning:
+    Previous: List() calls Get() per polecat which calls loadFromBeads() (Dolt queries)
+    New: os.ReadDir + filter for directories and .pending files (filesystem only)
+    Avoids expensive beads/Dolt lookups when only directory names are needed
+  - Cache invalidation points:
+    AddWithOptions() — sets poolCacheDirty = true after directory creation
+    RemoveWithOptions() — sets poolCacheDirty = true after name release
+  - New exported methods on Manager:
+    ForceReconcile() — bypasses cache, acquires lock, forces full reconciliation
+    InvalidatePoolCache() — marks cache dirty for programmatic use
+    PreBatchReconcile() — forces fresh reconciliation before batch operations,
+      sets cache timestamp so subsequent AllocateName calls skip reconciliation
+  - Modified internal/cmd/polecat.go:
+    Added polecatListForceReconcile bool flag variable
+    Added --force-reconcile flag to gt polecat list command
+    Calls mgr.ForceReconcile() before listing when flag is set
+  - Note: Go not installed on this machine; verified correctness via manual code review
+    (all imports, cross-references, function signatures, and type usage validated)

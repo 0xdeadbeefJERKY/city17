@@ -1071,11 +1071,13 @@ needs = ["implement"]
 
 ---
 
-#### P4.4: Merge Settings Unification
+#### P4.4: Merge Settings Unification ✅ COMPLETED
 
 **Problem**: Interactive and autonomous Claude settings files are 95% identical. The only difference is SessionStart hook (autonomous adds `gt mail check --inject`). This means maintenance burden and divergence risk.
 
 **Solution**: Single base config with role-type overlay.
+
+**Status**: Implemented 2026-03-08. All components delivered:
 
 **Implementation**:
 
@@ -1085,9 +1087,21 @@ needs = ["implement"]
    - Interactive: use base SessionStart as-is
 3. Reduce from 2 files to 1 base + programmatic overlay
 
-**Files to modify**:
-- `internal/claude/config/` — merge to single base
-- `internal/runtime/runtime.go` — apply overlay at install time
+**Files modified**:
+- `internal/claude/config/settings-base.json` — new single base config (replaces `settings-autonomous.json` and `settings-interactive.json`)
+- `internal/claude/settings.go` — reads base template, applies autonomous overlay via `applyAutonomousOverlay()` which programmatically appends mail injection to SessionStart hook; updated embed directive from `config/*.json` to `config/settings-base.json`
+- `internal/claude/settings_test.go` — updated with tests for autonomous overlay (mail injection present), interactive baseline (no mail injection in SessionStart), overlay idempotency
+- `docs/agent-provider-integration.md` — updated references from `settings-autonomous.json` to `settings-base.json`
+- `internal/pi/gastown-hooks.js` — updated comment reference
+- `internal/omp/gastown-hook.ts` — updated comment reference
+
+**Delivered**:
+- Single `settings-base.json` replaces two near-identical files (`settings-autonomous.json` and `settings-interactive.json`)
+- `applyAutonomousOverlay()` function — parses base JSON, appends `&& gt mail check --inject` to SessionStart hook command, returns re-serialized JSON
+- Overlay is idempotent (checks for existing mail injection before appending)
+- `runtime.go` unchanged — overlay is applied in `EnsureSettingsAt()` before writing, no runtime changes needed
+- All existing public API preserved: `EnsureSettings()`, `EnsureSettingsAt()`, `EnsureSettingsForRole()`, `EnsureSettingsForRoleAt()`
+- Doctor check (`claude_settings_check.go`) unaffected — validates content patterns, not filenames
 
 **Effort**: Low (half day)
 

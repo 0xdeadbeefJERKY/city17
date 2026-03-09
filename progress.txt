@@ -621,3 +621,37 @@
     when batchWriteQueue is non-nil (batch mode active)
   - Note: Go not installed on this machine; verified correctness via manual code review
     (all imports, cross-references, function signatures, and type usage validated)
+
+2026-03-08: P4.4 Merge Settings Unification — COMPLETED
+  - Created internal/claude/config/settings-base.json as single base config
+    Contains all shared hooks: PreToolUse (3 matchers), SessionStart (gt prime --hook),
+    PreCompact (gt prime --hook), UserPromptSubmit (gt mail check --inject),
+    Stop (gt costs record)
+  - Deleted internal/claude/config/settings-autonomous.json (replaced by base + overlay)
+  - Deleted internal/claude/config/settings-interactive.json (replaced by base)
+  - Modified internal/claude/settings.go:
+    Updated embed directive from `config/*.json` to `config/settings-base.json`
+    Added encoding/json and strings imports for overlay processing
+    Added mailInjectSuffix constant (" && gt mail check --inject")
+    EnsureSettingsAt() now reads base template and applies autonomous overlay when needed
+    New function: applyAutonomousOverlay() — parses base JSON, appends mail injection
+      to SessionStart hook command, re-serializes with MarshalIndent
+    Overlay is idempotent (checks for existing mail injection before appending)
+    All existing public API preserved unchanged
+  - Updated internal/claude/settings_test.go:
+    Added TestEnsureSettingsAt_Autonomous — verifies mail injection present in SessionStart
+    Added TestEnsureSettingsAt_Interactive_NoMailInSessionStart — verifies no mail inject
+      in SessionStart, but still present in UserPromptSubmit
+    Added TestApplyAutonomousOverlay — verifies overlay adds mail injection and preserves
+      all other hooks
+    Added TestApplyAutonomousOverlay_Idempotent — verifies double-apply doesn't duplicate
+    All existing tests preserved
+  - Updated docs/agent-provider-integration.md:
+    Reference template changed from settings-autonomous.json to settings-base.json
+    Forking hook templates section references settings-base.json
+  - Updated internal/pi/gastown-hooks.js: comment reference to settings-base.json
+  - Updated internal/omp/gastown-hook.ts: comment reference to settings-base.json
+  - runtime.go unchanged — overlay applied in EnsureSettingsAt() before file write
+  - Doctor check (claude_settings_check.go) unaffected — validates content patterns
+  - Note: Go not installed on this machine; verified correctness via manual code review
+    (all imports, cross-references, embed directives, and function signatures validated)

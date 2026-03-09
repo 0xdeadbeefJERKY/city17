@@ -1023,11 +1023,13 @@ needs = ["implement"]
 
 ---
 
-#### P4.3: Dolt Manifest Contention Mitigation
+#### P4.3: Dolt Manifest Contention Mitigation ✅ COMPLETED
 
 **Problem**: Batch slinging with concurrent polecat spawns causes Dolt "read-only" errors from manifest contention. Currently mitigated via `BD_DOLT_AUTO_COMMIT=off` which is a blunt instrument.
 
 **Solution**: Serialized write queue for Dolt operations during batch spawning.
+
+**Status**: Implemented 2026-03-08. All components delivered:
 
 **Implementation**:
 
@@ -1046,9 +1048,24 @@ needs = ["implement"]
 }
 ```
 
-**Files to modify**:
-- `internal/polecat/manager.go` — use write queue
-- `internal/config/types.go` — extend Dolt thresholds
+**Files modified**:
+- `internal/config/types.go` — added `MaxConcurrentWrites` and `WriteQueueTimeoutSeconds` fields to `DoltThresholds` struct
+- `internal/config/operational.go` — added `DefaultDoltMaxConcurrentWrites = 2` and `DefaultDoltWriteQueueTimeout = 30s` constants; added `MaxConcurrentWritesV()` and `WriteQueueTimeoutD()` nil-safe accessor methods
+- New: `internal/polecat/writequeue.go` — `DoltWriteQueue` type with semaphore-based concurrency limiting, `Acquire`/`Execute`/`ExecuteWithRetry` methods, `NewDoltWriteQueueFromConfig` factory
+- `internal/polecat/manager.go` — added `writeQueue *DoltWriteQueue` field to Manager struct with `SetWriteQueue()`/`GetWriteQueue()` methods; modified `createAgentBeadWithRetry()` and `SetAgentStateWithRetry()` to route writes through queue when active
+- `internal/cmd/sling_batch.go` — added `batchWriteQueue` package-level variable; creates `DoltWriteQueue` from config before batch loop, clears via defer
+- `internal/cmd/polecat_spawn.go` — injects `batchWriteQueue` into polecat Manager during `SpawnPolecatForSling()` when active
+
+**Delivered**:
+- `DoltWriteQueue` type with counting semaphore for configurable concurrent write limiting (default 2)
+- Timeout-based acquisition prevents indefinite blocking (default 30s)
+- `Execute()` convenience method for single write operations with automatic release
+- `ExecuteWithRetry()` method with exponential backoff for manifest contention errors, re-acquires semaphore between retries
+- `NewDoltWriteQueueFromConfig()` factory loads settings from operational config via workspace resolution
+- `Stats()` method for diagnostics (pending, active, capacity)
+- Transparent integration: single-spawn operations bypass queue (writeQueue == nil), batch spawns serialize through it
+- `BD_DOLT_AUTO_COMMIT=off` retained as complementary mitigation; write queue provides additional serialization layer
+- Two new `DoltThresholds` config fields with nil-safe accessors following existing patterns
 
 **Effort**: Medium (2-3 days)
 

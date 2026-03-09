@@ -465,6 +465,13 @@ type DoltThresholds struct {
 
 	// SlowQueryThreshold is duration above which a query is flagged slow (default "1s").
 	SlowQueryThreshold string `json:"slow_query_threshold,omitempty"`
+
+	// MaxConcurrentWrites limits parallel Dolt write operations during batch
+	// spawning to avoid manifest contention (default 2).
+	MaxConcurrentWrites *int `json:"max_concurrent_writes,omitempty"`
+
+	// WriteQueueTimeoutSeconds is max time a write can wait in the queue (default 30).
+	WriteQueueTimeoutSeconds *int `json:"write_queue_timeout_seconds,omitempty"`
 }
 
 // MailThresholds configures mail system thresholds.

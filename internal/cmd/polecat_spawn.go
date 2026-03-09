@@ -85,6 +85,11 @@ func SpawnPolecatForSling(rigName string, opts SlingSpawnOptions) (*SpawnedPolec
 	t := tmux.NewTmux()
 	polecatMgr := polecat.NewManager(r, polecatGit, t)
 
+	// Inject batch write queue if active (P4.3: dolt manifest contention mitigation)
+	if batchWriteQueue != nil {
+		polecatMgr.SetWriteQueue(batchWriteQueue)
+	}
+
 	// Pre-spawn Dolt health check (gt-94llt7): verify Dolt is reachable before
 	// allocating a polecat. Prevents orphaned polecats when Dolt is down.
 	if err := polecatMgr.CheckDoltHealth(); err != nil {

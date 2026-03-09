@@ -74,10 +74,12 @@ const (
 
 // Dolt defaults.
 const (
-	DefaultDoltHealthCheckInterval = 30 * time.Second
-	DefaultDoltCmdTimeout          = 15 * time.Second
-	DefaultDoltMaxConnections      = 1000
-	DefaultDoltSlowQueryThreshold  = 1 * time.Second
+	DefaultDoltHealthCheckInterval    = 30 * time.Second
+	DefaultDoltCmdTimeout             = 15 * time.Second
+	DefaultDoltMaxConnections         = 1000
+	DefaultDoltSlowQueryThreshold     = 1 * time.Second
+	DefaultDoltMaxConcurrentWrites    = 2
+	DefaultDoltWriteQueueTimeout      = 30 * time.Second
 )
 
 // Mail defaults.
@@ -582,6 +584,22 @@ func (dt *DoltThresholds) SlowQueryThresholdD() time.Duration {
 		return ParseDurationOrDefault(dt.SlowQueryThreshold, DefaultDoltSlowQueryThreshold)
 	}
 	return DefaultDoltSlowQueryThreshold
+}
+
+// MaxConcurrentWritesV returns the configured or default max concurrent writes.
+func (dt *DoltThresholds) MaxConcurrentWritesV() int {
+	if dt != nil && dt.MaxConcurrentWrites != nil {
+		return *dt.MaxConcurrentWrites
+	}
+	return DefaultDoltMaxConcurrentWrites
+}
+
+// WriteQueueTimeoutD returns the configured or default write queue timeout.
+func (dt *DoltThresholds) WriteQueueTimeoutD() time.Duration {
+	if dt != nil && dt.WriteQueueTimeoutSeconds != nil {
+		return time.Duration(*dt.WriteQueueTimeoutSeconds) * time.Second
+	}
+	return DefaultDoltWriteQueueTimeout
 }
 
 // --- Mail accessors ---

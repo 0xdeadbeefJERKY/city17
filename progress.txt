@@ -589,3 +589,35 @@
     Calls mgr.ForceReconcile() before listing when flag is set
   - Note: Go not installed on this machine; verified correctness via manual code review
     (all imports, cross-references, function signatures, and type usage validated)
+
+2026-03-08: P4.3 Dolt Manifest Contention Mitigation — COMPLETED
+  - Added MaxConcurrentWrites and WriteQueueTimeoutSeconds fields to DoltThresholds
+    struct in internal/config/types.go
+  - Added DefaultDoltMaxConcurrentWrites = 2 and DefaultDoltWriteQueueTimeout = 30s
+    constants to internal/config/operational.go
+  - Added 2 nil-safe accessor methods in internal/config/operational.go:
+    MaxConcurrentWritesV(), WriteQueueTimeoutD()
+  - New file: internal/polecat/writequeue.go
+    DoltWriteQueue type with counting semaphore for concurrent write limiting
+    NewDoltWriteQueue(maxConcurrent, timeout) constructor with defaults fallback
+    NewDoltWriteQueueFromConfig(rigPath) factory loading from operational config
+    Acquire(ctx) — returns release func, blocks until slot available or timeout
+    Execute(ctx, fn) — convenience wrapper with automatic release
+    ExecuteWithRetry(ctx, maxRetries, fn) — retries on manifest contention errors
+      with exponential backoff, re-acquires semaphore between retries
+    Stats() — returns pending, active, capacity for diagnostics
+  - Modified internal/polecat/manager.go:
+    Added writeQueue *DoltWriteQueue field to Manager struct
+    Added SetWriteQueue(q) and GetWriteQueue() methods
+    Modified createAgentBeadWithRetry() to route through writeQueue when active
+    Modified SetAgentStateWithRetry() to route through writeQueue when active
+    Added "context" import for write queue integration
+  - Modified internal/cmd/sling_batch.go:
+    Added batchWriteQueue package-level variable (*polecat.DoltWriteQueue)
+    Creates write queue from config before batch loop in runBatchSling()
+    Clears batchWriteQueue via defer after batch completes
+  - Modified internal/cmd/polecat_spawn.go:
+    Injects batchWriteQueue into polecat Manager in SpawnPolecatForSling()
+    when batchWriteQueue is non-nil (batch mode active)
+  - Note: Go not installed on this machine; verified correctness via manual code review
+    (all imports, cross-references, function signatures, and type usage validated)

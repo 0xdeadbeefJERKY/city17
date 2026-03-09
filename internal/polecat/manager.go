@@ -135,6 +135,10 @@ type Manager struct {
 	// when allocating multiple names in quick succession (batch slings).
 	lastReconcileTime time.Time // when reconcilePoolInternal last ran
 	poolCacheDirty    bool      // set true by spawn/remove to force re-reconcile
+
+	// writeQueue serializes Dolt writes during batch spawning to prevent
+	// manifest contention. Nil when not in batch mode (single spawns bypass).
+	writeQueue *DoltWriteQueue
 }
 
 // NewManager creates a new polecat manager.
@@ -191,6 +195,18 @@ func NewManager(r *rig.Rig, g *git.Git, t *tmux.Tmux) *Manager {
 // GetNamePool returns the manager's name pool for external use (e.g., pool init).
 func (m *Manager) GetNamePool() *NamePool {
 	return m.namePool
+}
+
+// SetWriteQueue sets the write queue for batch operations.
+// Call this before batch spawning to enable write serialization.
+// Pass nil to disable (single-spawn mode).
+func (m *Manager) SetWriteQueue(q *DoltWriteQueue) {
+	m.writeQueue = q
+}
+
+// GetWriteQueue returns the current write queue, or nil if not in batch mode.
+func (m *Manager) GetWriteQueue() *DoltWriteQueue {
+	return m.writeQueue
 }
 
 // lockPolecat acquires an exclusive file lock for a specific polecat.
@@ -314,7 +330,23 @@ func (m *Manager) CheckDoltServerCapacity() error {
 func (m *Manager) createAgentBeadWithRetry(agentID string, fields *beads.AgentFields) error {
 	var lastErr error
 	for attempt := 1; attempt <= doltMaxRetries; attempt++ {
-		_, err := m.beads.CreateOrReopenAgentBead(agentID, agentID, fields)
+		var createErr error
+		doCreate := func() error {
+			_, createErr = m.beads.CreateOrReopenAgentBead(agentID, agentID, fields)
+			return createErr
+		}
+
+		if m.writeQueue != nil {
+			err := m.writeQueue.Execute(context.Background(), doCreate)
+			if err != nil && createErr == nil {
+				// Queue timeout, not a create error
+				return fmt.Errorf("write queue timeout during agent bead creation: %w", err)
+			}
+		} else {
+			doCreate()
+		}
+		err := createErr
+
 		if err == nil {
 			return nil
 		}
@@ -346,7 +378,22 @@ func (m *Manager) createAgentBeadWithRetry(agentID string, fields *beads.AgentFi
 func (m *Manager) SetAgentStateWithRetry(name string, state string) error {
 	var lastErr error
 	for attempt := 1; attempt <= doltMaxRetries; attempt++ {
-		err := m.SetAgentState(name, state)
+		var stateErr error
+		doSetState := func() error {
+			stateErr = m.SetAgentState(name, state)
+			return stateErr
+		}
+
+		if m.writeQueue != nil {
+			err := m.writeQueue.Execute(context.Background(), doSetState)
+			if err != nil && stateErr == nil {
+				return fmt.Errorf("write queue timeout during SetAgentState: %w", err)
+			}
+		} else {
+			doSetState()
+		}
+		err := stateErr
+
 		if err == nil {
 			return nil
 		}

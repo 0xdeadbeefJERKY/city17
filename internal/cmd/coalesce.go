@@ -371,6 +371,9 @@ func handleCoalesceQueueOnDone(cwd, townRoot, rigName, polecatName string) bool 
 	townBeadsDir := filepath.Join(townRoot, ".beads")
 	updateAgentHookBead(agentID, beadToHook, cwd, townBeadsDir)
 
+	// Write hook-ready signal for the new task (P4.1)
+	writeHookReadySignal(cwd, beadToHook)
+
 	// Store fields in bead
 	fieldUpdates := beadFieldUpdates{
 		Dispatcher:       "coalesce-queue",

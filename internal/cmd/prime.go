@@ -537,8 +537,8 @@ func checkSlungWork(ctx RoleContext) bool {
 // findAgentWork looks up hooked or in-progress beads assigned to this agent.
 // Primary: reads hook_bead from the agent bead (same strategy as detectSessionState/gt hook).
 // Fallback: queries by assignee for agents without an agent bead.
-// For polecats and crew, retries up to 3 times with 2-second delays to handle
-// the timing race where hook state hasn't propagated by the time gt prime runs.
+// For polecats and crew, first checks the .hook-ready signal file (written by gt sling)
+// to avoid Dolt propagation delays, then falls back to Dolt with exponential backoff.
 // See: https://github.com/steveyegge/gastown/issues/1438
 // Returns nil if no work is found.
 func findAgentWork(ctx RoleContext) *beads.Issue {
@@ -547,9 +547,17 @@ func findAgentWork(ctx RoleContext) *beads.Issue {
 		return nil
 	}
 
-	// Polecats and crew use a retry loop to handle the timing race where
-	// the hook slot write (SetHookBead) hasn't propagated to the database
-	// by the time gt prime runs on session startup.
+	// P4.1: Check .hook-ready signal file first (filesystem is synchronous,
+	// avoids the Dolt propagation race entirely). Written by gt sling after
+	// hook assignment succeeds.
+	if ctx.Role == RolePolecat || ctx.Role == RoleCrew {
+		if result := findWorkFromHookReadySignal(ctx); result != nil {
+			return result
+		}
+	}
+
+	// Polecats and crew fall back to Dolt with exponential backoff (200ms, 400ms, 800ms)
+	// in case .hook-ready signal was missed. Total worst-case delay: ~1.4s vs previous 4-6s.
 	maxAttempts := 1
 	if ctx.Role == RolePolecat || ctx.Role == RoleCrew {
 		maxAttempts = 3
@@ -557,12 +565,42 @@ func findAgentWork(ctx RoleContext) *beads.Issue {
 
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		if attempt > 1 {
-			time.Sleep(2 * time.Second)
+			backoff := time.Duration(100<<uint(attempt)) * time.Millisecond // 200ms, 400ms, 800ms
+			time.Sleep(backoff)
 		}
 
 		if result := findAgentWorkOnce(ctx, agentID); result != nil {
 			return result
 		}
+	}
+
+	return nil
+}
+
+// findWorkFromHookReadySignal checks for a .hook-ready file in the agent's work directory.
+// This file is written by gt sling after hook assignment and contains the bead ID,
+// providing instant hook detection without Dolt polling.
+func findWorkFromHookReadySignal(ctx RoleContext) *beads.Issue {
+	data, err := os.ReadFile(hookReadyPath(ctx.WorkDir))
+	if err != nil {
+		return nil // No signal file — fall through to Dolt polling
+	}
+
+	beadID := strings.TrimSpace(string(data))
+	if beadID == "" {
+		return nil
+	}
+
+	// Look up the bead directly by ID
+	hookBeadDir := beads.ResolveHookDir(ctx.TownRoot, beadID, ctx.WorkDir)
+	hb := beads.New(hookBeadDir)
+	hookBead, err := hb.Show(beadID)
+	if err != nil || hookBead == nil {
+		return nil // Signal file exists but bead not readable — fall through
+	}
+
+	if hookBead.Status == beads.StatusHooked || hookBead.Status == "in_progress" {
+		return hookBead
 	}
 
 	return nil

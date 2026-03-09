@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -242,6 +243,10 @@ func runUnslingWith(cmd *cobra.Command, args []string, dryRun, force bool) error
 			fmt.Fprintf(cmd.ErrOrStderr(), "Warning: couldn't clear hook from agent bead %s: %v\n", agentBeadID, err)
 		}
 	}
+
+	// Remove .hook-ready signal file (P4.1: clean up on unsling)
+	cwd, _ := os.Getwd()
+	removeHookReadySignal(cwd)
 
 	// Update hooked bead status from "hooked" back to "open".
 	// Previously, only the agent's hook slot was cleared but the bead itself stayed

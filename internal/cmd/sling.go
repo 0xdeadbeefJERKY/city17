@@ -901,6 +901,9 @@ func runSling(cmd *cobra.Command, args []string) (retErr error) {
 
 	fmt.Printf("%s Work attached to hook (status=hooked)\n", style.Bold.Render("✓"))
 
+	// Write filesystem signal so gt prime can detect hook without polling Dolt (P4.1 race fix)
+	writeHookReadySignal(hookWorkDir, beadID)
+
 	// Log sling event to activity feed
 	actor := detectActor()
 	_ = events.LogFeed(events.TypeSling, actor, events.SlingPayload(beadID, targetAgent))
@@ -1111,6 +1114,11 @@ func rollbackSlingArtifacts(spawnInfo *SpawnedPolecatInfo, beadID, hookWorkDir, 
 		}
 	}
 
-	// 3. Clean up the spawned polecat (worktree, agent bead, convoy, etc.)
+	// 3. Remove hook-ready signal (P4.1: clean up on rollback)
+	if hookWorkDir != "" {
+		removeHookReadySignal(hookWorkDir)
+	}
+
+	// 4. Clean up the spawned polecat (worktree, agent bead, convoy, etc.)
 	cleanupSpawnedPolecat(spawnInfo, spawnInfo.RigName, convoyID)
 }

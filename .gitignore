@@ -32,6 +32,7 @@ gt
 # Runtime state
 state.json
 .runtime/
+.hook-ready
 
 # Beads runtime state (not tracked)
 # Formulas ARE tracked for `go install @latest` - see bottom of file
@@ -68,3 +69,6 @@ result
 
 # bv (beads viewer) local config and caches
 .bv/
+progress.txt
+PRD.md
+ralph-loop.sh

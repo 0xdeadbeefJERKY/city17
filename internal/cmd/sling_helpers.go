@@ -1204,3 +1204,26 @@ func updateAgentMode(agentID, mode, workDir, townBeadsDir string) {
 		fmt.Fprintf(os.Stderr, "Warning: couldn't set agent %s mode: %v\n", agentBeadID, err)
 	}
 }
+
+// hookReadyPath returns the path to the .hook-ready signal file in a work directory.
+// This file is written by gt sling after hook assignment succeeds, and read by gt prime
+// to avoid polling Dolt for hook bead propagation (P4.1 race fix).
+func hookReadyPath(workDir string) string {
+	return filepath.Join(workDir, ".hook-ready")
+}
+
+// writeHookReadySignal writes a .hook-ready file containing the hooked bead ID.
+// This provides a filesystem-based signal that avoids the Dolt propagation race
+// where gt prime polls the database before the hook write has propagated.
+func writeHookReadySignal(workDir, beadID string) {
+	path := hookReadyPath(workDir)
+	if err := os.WriteFile(path, []byte(beadID+"\n"), 0644); err != nil {
+		// Non-fatal: prime will fall back to Dolt polling
+		fmt.Fprintf(os.Stderr, "Warning: couldn't write hook-ready signal: %v\n", err)
+	}
+}
+
+// removeHookReadySignal removes the .hook-ready signal file when work is complete.
+func removeHookReadySignal(workDir string) {
+	os.Remove(hookReadyPath(workDir))
+}

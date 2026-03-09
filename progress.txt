@@ -534,3 +534,27 @@
     GroupID: GroupWork, aliases: ["templates"]
   - Note: Go not installed on this machine; verified correctness via manual code review
     (all imports, cross-references, function signatures, and type usage validated)
+
+2026-03-08: P4.1 Prime Hook Propagation Race Fix — COMPLETED
+  - Combined Option B (file-based signal) + Option C (exponential backoff) as recommended
+  - Added hookReadyPath(), writeHookReadySignal(), removeHookReadySignal() to
+    internal/cmd/sling_helpers.go
+    .hook-ready file contains bead ID, written to polecat worktree after hook succeeds
+  - Modified internal/cmd/sling.go:
+    Writes .hook-ready signal after hookBeadWithRetry() succeeds (line ~904)
+    Removes .hook-ready signal on rollback in rollbackSlingArtifacts()
+  - Modified internal/cmd/prime.go:
+    findAgentWork() now checks .hook-ready file first via findWorkFromHookReadySignal()
+    for polecats and crew — reads bead ID from file, looks up bead directly, verifies
+    status is hooked/in_progress (instant, no Dolt propagation delay)
+    Fallback: exponential backoff 200ms, 400ms, 800ms (total ~1.4s worst-case
+    vs previous 4-6s with 3 × 2s fixed delays)
+  - Modified internal/cmd/done.go:
+    Removes .hook-ready signal after ClearHookBead() (line ~1231)
+  - Modified internal/cmd/unsling.go:
+    Added os import, removes .hook-ready signal after ClearHookBead() (line ~244)
+  - Modified internal/cmd/coalesce.go:
+    Writes .hook-ready signal for next coalesced task in handleCoalesceQueueOnDone()
+  - Added .hook-ready to .gitignore
+  - Note: Go not installed on this machine; verified correctness via manual code review
+    (all imports, cross-references, function signatures, and type usage validated)

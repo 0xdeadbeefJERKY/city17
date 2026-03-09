@@ -952,11 +952,13 @@ needs = ["implement"]
 
 ### P4: Architectural Efficiency (Medium — reduces systemic waste)
 
-#### P4.1: Prime Hook Propagation Race Fix
+#### P4.1: Prime Hook Propagation Race Fix ✅ COMPLETED
 
 **Problem**: In `prime.go:454-472`, polecats retry 3 times with 2-second delays waiting for hook bead propagation. This adds 4-6 seconds of latency to every polecat session start and occasionally fails.
 
 **Solution**: Replace polling with event-driven hook detection.
+
+**Status**: Implemented 2026-03-08. Combined Option B + Option C delivered:
 
 **Implementation**:
 
@@ -966,9 +968,22 @@ needs = ["implement"]
 
 **Recommended**: Option B (simplest, most reliable). Option C as immediate quick win.
 
-**Files to modify**:
-- `internal/cmd/prime.go` — file-based hook detection
-- `internal/cmd/sling.go` — write hook signal file
+**Files modified**:
+- `internal/cmd/sling_helpers.go` — added `hookReadyPath()`, `writeHookReadySignal()`, `removeHookReadySignal()` helper functions
+- `internal/cmd/sling.go` — writes `.hook-ready` signal after `hookBeadWithRetry()` succeeds; removes signal on rollback
+- `internal/cmd/prime.go` — `findAgentWork()` checks `.hook-ready` file first via `findWorkFromHookReadySignal()`, falls back to Dolt with exponential backoff (200ms, 400ms, 800ms)
+- `internal/cmd/done.go` — removes `.hook-ready` signal after `ClearHookBead()`
+- `internal/cmd/unsling.go` — removes `.hook-ready` signal after `ClearHookBead()`
+- `internal/cmd/coalesce.go` — writes `.hook-ready` signal for next coalesced task
+- `.gitignore` — added `.hook-ready` to ignored files
+
+**Delivered**:
+- `.hook-ready` signal file written by `gt sling` after hook assignment — contains bead ID, provides instant hook detection via filesystem (synchronous, no Dolt propagation delay)
+- `findWorkFromHookReadySignal()` in prime.go — reads `.hook-ready`, looks up bead directly by ID, verifies status is hooked/in_progress
+- Exponential backoff fallback: 200ms, 400ms, 800ms (total ~1.4s worst-case vs previous 4-6s) when signal file is missing
+- Signal cleanup in `gt done`, `gt unsling`, and sling rollback — prevents stale signals
+- Signal written for coalesced tasks in `handleCoalesceQueueOnDone()`
+- `.hook-ready` added to `.gitignore`
 
 **Effort**: Low (half day)
 

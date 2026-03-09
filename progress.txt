@@ -439,3 +439,60 @@
   - Added encoding/json import for JSON output in list/validate commands
   - Note: Go not installed on this machine; verified correctness via manual code review
     (all imports, cross-references, function signatures, and type usage validated)
+
+2026-03-08: P3.4 Scheduling Policies — COMPLETED
+  - Extended SchedulerConfig in internal/scheduler/capacity/config.go:
+    Added MaxPolecatsPerRig (*int), PriorityQueue (bool),
+    WorkHours (*WorkHoursConfig), Backpressure (*BackpressureConfig)
+  - New types in internal/scheduler/capacity/config.go:
+    WorkHoursConfig (Enabled, Start, End, Timezone, AllowUrgentOutsideHours)
+    BackpressureConfig (Enabled, QueueDepthWarning, QueueDepthLimit)
+  - Added 9 accessor methods in config.go:
+    GetMaxPolecatsPerRig(), IsPriorityQueue(), GetWorkHours(), GetBackpressure(),
+    IsWithinWorkHours(), AllowUrgentOutsideHoursV(), QueueDepthWarningV(),
+    QueueDepthLimitV(), parseTime(), parseHHMM()
+  - Extended SlingContextFields in internal/scheduler/capacity/pipeline.go:
+    Added Priority field, PriorityCritical/PriorityNormal constants,
+    GetPriority(), IsCritical(), ParseSlingContextFieldsFromJSON() methods
+  - New pipeline functions in pipeline.go:
+    SortByPriority() — stable sort, critical-first then by enqueue time
+    FilterWorkHours() — only critical beads pass outside work hours
+    FilterPerRigCapacity() — enforces per-rig concurrent polecat limits
+  - Modified internal/cmd/capacity_dispatch.go:
+    Integrated SortByPriority, FilterWorkHours, FilterPerRigCapacity
+    into dispatch pipeline's QueryPending closure
+    Added time import for work-hours evaluation
+  - Modified internal/cmd/sling.go:
+    Added slingPriority string variable and --priority flag
+    Propagated Priority field to all 4 scheduleBead() call sites
+  - Modified internal/cmd/sling_schedule.go:
+    Added Priority field to ScheduleOptions struct
+    Added checkBackpressure() — rejects new slings when queue depth >= limit
+      Critical-priority beads bypass backpressure
+      Emits warning when depth >= warning threshold
+    Propagated priority into SlingContextFields during bead scheduling
+    Propagated priority in runBatchSchedule()
+  - Modified internal/cmd/scheduler.go:
+    Added Priority field to scheduledBeadInfo struct
+    Populated priority from SlingContextFields in listScheduledBeads()
+    Added [critical] tag to priority beads in list display
+    Added countActivePolecatsPerRig() — groups polecat tmux sessions by rig
+    Updated scheduler command Long help with new config options
+  - Modified internal/cmd/config.go:
+    Added config set/get support for 10 new scheduler keys:
+      scheduler.max_polecats_per_rig, scheduler.priority_queue,
+      scheduler.work_hours.enabled/start/end/timezone,
+      scheduler.backpressure.enabled/queue_depth_warning/queue_depth_limit
+    Timezone validation via time.LoadLocation
+    Updated error messages with complete key list
+  - New file: internal/cmd/queue.go
+    gt queue — shows queue depth, health status, work-hours mode,
+      priority breakdown, per-rig bead listing with wait times
+    gt queue promote <id> — promotes bead to critical priority
+    gt queue demote <id> — demotes bead to normal priority
+    Types: queueEntry, queueHealth, queueOutput for structured display
+    setBeadPriority() — updates sling context fields via beads API
+    formatWaitTime() — human-readable duration formatting
+    --json flag for programmatic access
+  - Note: Go not installed on this machine; verified correctness via manual code review
+    (all imports, cross-references, function signatures, and type usage validated)

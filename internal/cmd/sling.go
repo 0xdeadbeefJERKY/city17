@@ -135,6 +135,7 @@ var (
 	slingRalph         bool   // --ralph: enable Ralph Wiggum loop mode for multi-step workflows
 	slingFormula       string // --formula: override formula for dispatch (default: mol-polecat-work)
 	slingCoalesce      bool   // --coalesce: coalesce batch into single polecat session
+	slingPriority      string // --priority: dispatch priority (normal, critical)
 )
 
 func init() {
@@ -162,6 +163,7 @@ func init() {
 	slingCmd.Flags().BoolVar(&slingRalph, "ralph", false, "Enable Ralph Wiggum loop mode (fresh context per step, for multi-step workflows)")
 	slingCmd.Flags().StringVar(&slingFormula, "formula", "", "Formula to apply (default: mol-polecat-work for polecat targets)")
 	slingCmd.Flags().BoolVar(&slingCoalesce, "coalesce", false, "Coalesce batch into single polecat session (tasks processed sequentially)")
+	slingCmd.Flags().StringVar(&slingPriority, "priority", "", "Dispatch priority: normal (default) or critical (dispatches first, bypasses work hours)")
 
 	slingCmd.AddCommand(slingRespawnResetCmd)
 	rootCmd.AddCommand(slingCmd)
@@ -356,6 +358,7 @@ func runSling(cmd *cobra.Command, args []string) (retErr error) {
 				Agent:       slingAgent,
 				HookRawBead: slingHookRawBead,
 				Ralph:       slingRalph,
+				Priority:    slingPriority,
 			})
 		}
 	}
@@ -395,6 +398,7 @@ func runSling(cmd *cobra.Command, args []string) (retErr error) {
 			Agent:       slingAgent,
 			HookRawBead: slingHookRawBead,
 			Ralph:       slingRalph,
+			Priority:    slingPriority,
 		})
 	}
 
@@ -431,6 +435,7 @@ func runSling(cmd *cobra.Command, args []string) (retErr error) {
 				Agent:       slingAgent,
 				HookRawBead: slingHookRawBead,
 				Ralph:       slingRalph,
+				Priority:    slingPriority,
 			})
 		}
 		// Non-rig target in deferred mode — reject to prevent bypassing capacity control

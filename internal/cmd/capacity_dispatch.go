@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"time"
 
 	"github.com/gofrs/flock"
 	"github.com/steveyegge/gastown/internal/beads"
@@ -107,7 +108,27 @@ func dispatchScheduledWork(townRoot, actor string, batchOverride int, dryRun boo
 			return cap, nil
 		},
 		QueryPending: func() ([]capacity.PendingBead, error) {
-			return getReadySlingContexts(townRoot)
+			pending, err := getReadySlingContexts(townRoot)
+			if err != nil {
+				return nil, err
+			}
+
+			// Priority sorting: critical beads first (when enabled)
+			if schedulerCfg.IsPriorityQueue() {
+				capacity.SortByPriority(pending)
+			}
+
+			// Work-hours filtering: defer non-critical beads outside work hours
+			pending = capacity.FilterWorkHours(pending, schedulerCfg.GetWorkHours(), time.Now())
+
+			// Per-rig capacity: limit concurrent polecats per rig
+			maxPerRig := schedulerCfg.GetMaxPolecatsPerRig()
+			if maxPerRig > 0 {
+				activePerRig := countActivePolecatsPerRig()
+				pending = capacity.FilterPerRigCapacity(pending, activePerRig, maxPerRig)
+			}
+
+			return pending, nil
 		},
 		Execute: func(b capacity.PendingBead) error {
 			result, err := dispatchSingleBead(b, townRoot, actor)

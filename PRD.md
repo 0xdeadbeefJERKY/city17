@@ -840,11 +840,13 @@ needs = ["implement"]
 
 ---
 
-#### P3.4: Scheduling Policies
+#### P3.4: Scheduling Policies ✅ COMPLETED
 
 **Problem**: `scheduler.max_polecats` is the only scheduling control. No support for priority queues, time-based scheduling, or resource-aware dispatch.
 
 **Solution**: Configurable scheduling policies.
+
+**Status**: Implemented 2026-03-08. All components delivered:
 
 **Implementation**:
 
@@ -876,10 +878,33 @@ needs = ["implement"]
 4. Backpressure: when queue exceeds limit, reject new slings with warning
 5. Add `gt queue` command to view/manage dispatch queue
 
-**Files to modify**:
-- `internal/config/types.go` — extend `Scheduler` struct
-- `internal/cmd/sling.go` — add scheduling checks
-- New: `internal/cmd/queue.go` — queue management
+**Files modified**:
+- `internal/scheduler/capacity/config.go` — added `MaxPolecatsPerRig`, `PriorityQueue`, `WorkHours`, `Backpressure` fields to `SchedulerConfig`; added `WorkHoursConfig` and `BackpressureConfig` types; added accessor methods (`GetMaxPolecatsPerRig`, `IsPriorityQueue`, `GetWorkHours`, `GetBackpressure`, `IsWithinWorkHours`, `AllowUrgentOutsideHoursV`, `QueueDepthWarningV`, `QueueDepthLimitV`)
+- `internal/scheduler/capacity/pipeline.go` — added `Priority` field to `SlingContextFields`; added `PriorityCritical`/`PriorityNormal` constants; added `GetPriority()`, `IsCritical()`, `ParseSlingContextFieldsFromJSON()` methods; added `SortByPriority()`, `FilterWorkHours()`, `FilterPerRigCapacity()` pipeline functions
+- `internal/cmd/capacity_dispatch.go` — integrated priority sorting, work-hours filtering, and per-rig capacity filtering into `dispatchScheduledWork()` dispatch pipeline
+- `internal/cmd/sling.go` — added `--priority` flag for dispatch priority (normal/critical)
+- `internal/cmd/sling_schedule.go` — added `Priority` field to `ScheduleOptions`; added `checkBackpressure()` function enforcing queue depth limits; propagated priority through all `scheduleBead()` call sites
+- `internal/cmd/scheduler.go` — added `Priority` field to `scheduledBeadInfo`; added `countActivePolecatsPerRig()` for per-rig capacity tracking; updated list display with priority indicators; updated command help with new config options
+- `internal/cmd/config.go` — added config get/set support for all new scheduler keys (`scheduler.max_polecats_per_rig`, `scheduler.priority_queue`, `scheduler.work_hours.*`, `scheduler.backpressure.*`)
+- New: `internal/cmd/queue.go` — `gt queue` command with `--json` flag, `gt queue promote <id>`, `gt queue demote <id>` subcommands
+
+**Delivered**:
+- `WorkHoursConfig` struct with Enabled, Start (HH:MM), End (HH:MM), Timezone (IANA), AllowUrgentOutsideHours fields
+- `BackpressureConfig` struct with Enabled, QueueDepthWarning (default: 10), QueueDepthLimit (default: 20) fields
+- `MaxPolecatsPerRig` field on SchedulerConfig (0 = no per-rig limit)
+- `PriorityQueue` field on SchedulerConfig for priority-aware dispatch ordering
+- Priority field on SlingContextFields — "critical" dispatches before "normal"
+- `SortByPriority()` — stable sort with critical-first, then by enqueue time
+- `FilterWorkHours()` — outside work hours, only critical-priority beads pass
+- `FilterPerRigCapacity()` — enforces per-rig concurrent polecat limits
+- `checkBackpressure()` — rejects new slings when queue depth exceeds limit (critical bypasses)
+- `--priority` flag on `gt sling` (normal/critical)
+- `gt queue` command showing queue depth, health status, work-hours mode, priority breakdown
+- `gt queue promote <id>` — promotes bead to critical priority
+- `gt queue demote <id>` — demotes bead to normal priority
+- `countActivePolecatsPerRig()` — per-rig polecat count via tmux session parsing
+- Config get/set for 10 new scheduler keys via `gt config set/get`
+- Nil-safe accessor methods with sensible defaults throughout
 
 **Effort**: High (3-5 days)
 

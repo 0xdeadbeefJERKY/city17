@@ -39,8 +39,18 @@ Subcommands:
   gt scheduler clear     # Remove beads from scheduler
 
 Config:
-  gt config set scheduler.max_polecats 5    # Enable deferred dispatch
-  gt config set scheduler.max_polecats -1   # Direct dispatch (default)`,
+  gt config set scheduler.max_polecats 5              # Enable deferred dispatch
+  gt config set scheduler.max_polecats -1             # Direct dispatch (default)
+  gt config set scheduler.max_polecats_per_rig 2      # Limit per-rig concurrency
+  gt config set scheduler.priority_queue true          # Priority-aware ordering
+  gt config set scheduler.work_hours.enabled true      # Time-based scheduling
+  gt config set scheduler.work_hours.start 09:00       # Work window start
+  gt config set scheduler.work_hours.end 18:00         # Work window end
+  gt config set scheduler.work_hours.timezone US/Pacific
+  gt config set scheduler.backpressure.enabled true    # Queue depth limits
+  gt config set scheduler.backpressure.queue_depth_limit 20
+
+See also: gt queue (view/manage dispatch queue)`,
 	RunE: requireSubcommand,
 }
 
@@ -123,6 +133,7 @@ type scheduledBeadInfo struct {
 	Title     string `json:"title"`
 	Status    string `json:"status"`
 	TargetRig string `json:"target_rig"`
+	Priority  string `json:"priority,omitempty"`
 	Blocked   bool   `json:"blocked,omitempty"`
 }
 
@@ -229,7 +240,11 @@ func runSchedulerList(cmd *cobra.Command, args []string) error {
 			if b.Blocked {
 				indicator = "⏸"
 			}
-			fmt.Printf("    %s %s: %s\n", indicator, b.ID, b.Title)
+			priTag := ""
+			if b.Priority == capacity.PriorityCritical {
+				priTag = " " + style.Warning.Render("[critical]")
+			}
+			fmt.Printf("    %s %s: %s%s\n", indicator, b.ID, b.Title, priTag)
 		}
 		fmt.Println()
 	}
@@ -422,6 +437,7 @@ func listScheduledBeads(townRoot string) ([]scheduledBeadInfo, error) {
 			Title:     title,
 			Status:    status,
 			TargetRig: fields.TargetRig,
+			Priority:  fields.GetPriority(),
 			Blocked:   !readyWorkIDs[fields.WorkBeadID],
 		})
 	}
@@ -503,4 +519,28 @@ func countActivePolecats() int {
 		}
 	}
 	return count
+}
+
+// countActivePolecatsPerRig counts running polecats grouped by rig name.
+func countActivePolecatsPerRig() map[string]int {
+	result := make(map[string]int)
+	listCmd := tmux.BuildCommand("list-sessions", "-F", "#{session_name}")
+	out, err := listCmd.Output()
+	if err != nil {
+		return result
+	}
+
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		if line == "" {
+			continue
+		}
+		identity, err := session.ParseSessionName(line)
+		if err != nil {
+			continue
+		}
+		if identity.Role == session.RolePolecat && identity.Rig != "" {
+			result[identity.Rig]++
+		}
+	}
+	return result
 }

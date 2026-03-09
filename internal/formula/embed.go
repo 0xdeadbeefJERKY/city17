@@ -44,6 +44,12 @@ type HealthReport struct {
 	Error     int // file could not be read (e.g. permission denied)
 }
 
+// ListEmbeddedFormulas returns a map of formula filename -> sha256 hash for all embedded formulas.
+// This is the exported equivalent of getEmbeddedFormulas for use by CLI commands.
+func ListEmbeddedFormulas() (map[string]string, error) {
+	return getEmbeddedFormulas()
+}
+
 // GetEmbeddedFormulaContent returns the raw content of an embedded formula by name.
 // The name can be with or without the .formula.toml suffix.
 // Returns the content bytes, or an error if the formula is not found.

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/base32"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -25,12 +26,15 @@ import (
 
 // Formula command flags
 var (
-	formulaListJSON   bool
-	formulaShowJSON   bool
-	formulaRunPR      int
-	formulaRunRig     string
-	formulaRunDryRun  bool
-	formulaCreateType string
+	formulaListJSON    bool
+	formulaShowJSON    bool
+	formulaRunPR       int
+	formulaRunRig      string
+	formulaRunDryRun   bool
+	formulaCreateType  string
+	formulaExportRig   string
+	formulaExportTown  bool
+	formulaValidateJSON bool
 )
 
 var formulaCmd = &cobra.Command{
@@ -46,35 +50,43 @@ and composition rules. They can be "poured" to create molecules or "wisped"
 for ephemeral patrol cycles.
 
 Commands:
-  list    List available formulas from all search paths
-  show    Display formula details (steps, variables, composition)
-  run     Execute a formula (pour and dispatch)
-  create  Create a new formula template
+  list      List available formulas from all search paths
+  show      Display formula details (steps, variables, composition)
+  run       Execute a formula (pour and dispatch)
+  create    Create a new formula template
+  export    Export a built-in formula for editing
+  validate  Validate a custom formula file
 
-Search paths (in order):
-  1. .beads/formulas/ (project)
-  2. ~/.beads/formulas/ (user)
-  3. $GT_ROOT/.beads/formulas/ (orchestrator)
+Search paths (in order of precedence):
+  1. {rig}/.beads/formulas/  (rig-specific overrides)
+  2. {town}/.beads/formulas/ (town-level overrides)
+  3. Built-in formulas       (compiled defaults)
 
 Examples:
-  gt formula list                    # List all formulas
-  gt formula show shiny              # Show formula details
-  gt formula run shiny --pr=123      # Run formula on PR #123
-  gt formula create my-workflow      # Create new formula template`,
+  gt formula list                         # List all formulas with source
+  gt formula show shiny                   # Show formula details
+  gt formula run shiny --pr=123           # Run formula on PR #123
+  gt formula create my-workflow           # Create new formula template
+  gt formula export mol-polecat-work      # Export built-in for editing
+  gt formula validate path/to/file.toml   # Validate custom formula`,
 }
 
 var formulaListCmd = &cobra.Command{
 	Use:   "list",
-	Short: "List available formulas",
-	Long: `List available formulas from all search paths.
+	Short: "List available formulas with source location",
+	Long: `List available formulas from all search paths with source indicators.
 
-Searches for formula files (.formula.toml, .formula.json) in:
-  1. .beads/formulas/ (project)
-  2. ~/.beads/formulas/ (user)
-  3. $GT_ROOT/.beads/formulas/ (orchestrator)
+Shows each formula's name, type, source location, and whether it overrides
+a built-in formula. Source indicators:
+  [rig]      Rig-specific override ({rig}/.beads/formulas/)
+  [town]     Town-level override ({town}/.beads/formulas/)
+  [built-in] Compiled default formula
+
+When a formula exists at multiple levels, only the highest-priority
+version is shown (rig > town > built-in), with override noted.
 
 Examples:
-  gt formula list            # List all formulas
+  gt formula list            # List all formulas with source
   gt formula list --json     # JSON output`,
 	RunE: runFormulaList,
 }
@@ -148,6 +160,44 @@ Examples:
 	RunE: runFormulaCreate,
 }
 
+var formulaExportCmd = &cobra.Command{
+	Use:   "export <name>",
+	Short: "Export a built-in formula for editing",
+	Long: `Export a built-in (compiled) formula to a local directory for editing.
+
+By default, exports to the town-level formulas directory ({town}/.beads/formulas/).
+Use --rig to export to a rig-specific directory for per-rig customization.
+
+The exported formula can then be modified. It will take precedence over the
+built-in version in the formula resolution order.
+
+Examples:
+  gt formula export mol-polecat-work               # Export to town formulas
+  gt formula export mol-polecat-work --rig=gastown  # Export to rig formulas
+  gt formula export mol-deacon-patrol --town        # Explicit town-level`,
+	Args: cobra.ExactArgs(1),
+	RunE: runFormulaExport,
+}
+
+var formulaValidateCmd = &cobra.Command{
+	Use:   "validate <path>",
+	Short: "Validate a custom formula file",
+	Long: `Validate a formula file for correct syntax and structure.
+
+Checks:
+  - TOML/JSON parse validity
+  - Required fields (formula name, type)
+  - Step/leg ID uniqueness
+  - Dependency reference integrity
+  - Cycle detection in workflow dependencies
+
+Examples:
+  gt formula validate .beads/formulas/my-formula.formula.toml
+  gt formula validate custom-workflow.formula.toml --json`,
+	Args: cobra.ExactArgs(1),
+	RunE: runFormulaValidate,
+}
+
 func init() {
 	// List flags
 	formulaListCmd.Flags().BoolVar(&formulaListJSON, "json", false, "Output as JSON")
@@ -163,26 +213,201 @@ func init() {
 	// Create flags
 	formulaCreateCmd.Flags().StringVar(&formulaCreateType, "type", "task", "Formula type: task, workflow, or patrol")
 
+	// Export flags
+	formulaExportCmd.Flags().StringVar(&formulaExportRig, "rig", "", "Export to rig-specific formulas directory")
+	formulaExportCmd.Flags().BoolVar(&formulaExportTown, "town", false, "Export to town-level formulas directory (default)")
+
+	// Validate flags
+	formulaValidateCmd.Flags().BoolVar(&formulaValidateJSON, "json", false, "Output as JSON")
+
 	// Add subcommands
 	formulaCmd.AddCommand(formulaListCmd)
 	formulaCmd.AddCommand(formulaShowCmd)
 	formulaCmd.AddCommand(formulaRunCmd)
 	formulaCmd.AddCommand(formulaCreateCmd)
+	formulaCmd.AddCommand(formulaExportCmd)
+	formulaCmd.AddCommand(formulaValidateCmd)
 
 	rootCmd.AddCommand(formulaCmd)
 }
 
-// runFormulaList delegates to bd formula list
+// formulaListEntry represents a formula with its source information
+type formulaListEntry struct {
+	Name        string `json:"name"`
+	Type        string `json:"type,omitempty"`
+	Description string `json:"description,omitempty"`
+	Source      string `json:"source"`       // "rig", "town", "built-in"
+	Path        string `json:"path"`         // file path (empty for built-in not exported)
+	Overrides   string `json:"overrides,omitempty"` // what it overrides (e.g., "built-in")
+}
+
+// runFormulaList lists all available formulas with source location
 func runFormulaList(cmd *cobra.Command, args []string) error {
-	bdArgs := []string{"formula", "list"}
-	if formulaListJSON {
-		bdArgs = append(bdArgs, "--json")
+	// Collect formulas from all sources, tracking which names we've seen
+	seen := make(map[string]*formulaListEntry)
+	var entries []*formulaListEntry
+
+	// Helper to add a formula entry (first one wins due to resolution order)
+	addEntry := func(name, source, path string) {
+		// Strip .formula.toml / .formula.json suffix to get formula name
+		formulaName := name
+		for _, ext := range []string{".formula.toml", ".formula.json"} {
+			formulaName = strings.TrimSuffix(formulaName, ext)
+		}
+		if _, ok := seen[formulaName]; ok {
+			// Already seen at a higher-priority level; note override
+			return
+		}
+
+		entry := &formulaListEntry{
+			Name:   formulaName,
+			Source: source,
+			Path:   path,
+		}
+
+		// Try to parse for type/description
+		if path != "" {
+			if f, err := formula.ParseFile(path); err == nil {
+				entry.Type = string(f.Type)
+				entry.Description = f.Description
+			}
+		}
+
+		seen[formulaName] = entry
+		entries = append(entries, entry)
 	}
 
-	bdCmd := exec.Command("bd", bdArgs...)
-	bdCmd.Stdout = os.Stdout
-	bdCmd.Stderr = os.Stderr
-	return bdCmd.Run()
+	// Helper to mark overrides
+	markOverride := func(name, overriddenSource string) {
+		formulaName := name
+		for _, ext := range []string{".formula.toml", ".formula.json"} {
+			formulaName = strings.TrimSuffix(formulaName, ext)
+		}
+		if e, ok := seen[formulaName]; ok {
+			e.Overrides = overriddenSource
+		}
+	}
+
+	// Track built-in names for override detection
+	builtInNames := make(map[string]bool)
+
+	// 1. Rig-level formulas
+	townRoot, townErr := workspace.FindFromCwd()
+	if townErr == nil && townRoot != "" {
+		rigName, r, rigErr := findCurrentRig(townRoot)
+		if rigErr == nil && rigName != "" && r != nil {
+			scanFormulasDir(filepath.Join(r.Path, ".beads", "formulas"), "rig", addEntry)
+		}
+	}
+
+	// 2. Town-level formulas
+	if townErr == nil && townRoot != "" {
+		scanFormulasDir(filepath.Join(townRoot, ".beads", "formulas"), "town", addEntry)
+	}
+
+	// 3. Built-in (embedded) formulas
+	embedded, err := formula.ListEmbeddedFormulas()
+	if err == nil {
+		for filename := range embedded {
+			formulaName := strings.TrimSuffix(filename, ".formula.toml")
+			formulaName = strings.TrimSuffix(formulaName, ".formula.json")
+			builtInNames[formulaName] = true
+
+			if _, ok := seen[formulaName]; !ok {
+				entry := &formulaListEntry{
+					Name:   formulaName,
+					Source: "built-in",
+					Path:   "(embedded)",
+				}
+				// Try to parse embedded content for type/description
+				if content, err := formula.GetEmbeddedFormulaContent(filename); err == nil {
+					if f, parseErr := formula.Parse(content); parseErr == nil {
+						entry.Type = string(f.Type)
+						entry.Description = f.Description
+					}
+				}
+				seen[formulaName] = entry
+				entries = append(entries, entry)
+			}
+		}
+	}
+
+	// Mark overrides: if a rig/town formula also exists as built-in
+	for _, e := range entries {
+		if e.Source != "built-in" && builtInNames[e.Name] {
+			markOverride(e.Name, "built-in")
+		}
+	}
+
+	if formulaListJSON {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(entries)
+	}
+
+	// Human-readable output
+	if len(entries) == 0 {
+		fmt.Println("No formulas found.")
+		return nil
+	}
+
+	// Sort entries by name for consistent output
+	sortFormulaEntries(entries)
+
+	// Display with source indicators
+	fmt.Printf("%s\n\n", style.Bold.Render("Available Formulas"))
+	for _, e := range entries {
+		sourceTag := fmt.Sprintf("[%s]", e.Source)
+		switch e.Source {
+		case "rig":
+			sourceTag = style.Bold.Render("[rig]")
+		case "town":
+			sourceTag = style.Dim.Render("[town]")
+		case "built-in":
+			sourceTag = style.Dim.Render("[built-in]")
+		}
+
+		typePart := ""
+		if e.Type != "" {
+			typePart = fmt.Sprintf(" (%s)", e.Type)
+		}
+
+		overridePart := ""
+		if e.Overrides != "" {
+			overridePart = fmt.Sprintf(" %s", style.Dim.Render("overrides "+e.Overrides))
+		}
+
+		fmt.Printf("  %-12s %s%s%s\n", sourceTag, e.Name, typePart, overridePart)
+	}
+
+	fmt.Printf("\n  %s formulas found\n", style.Dim.Render(fmt.Sprintf("%d", len(entries))))
+	return nil
+}
+
+// scanFormulasDir scans a directory for formula files and calls addEntry for each
+func scanFormulasDir(dir, source string, addEntry func(name, source, path string)) {
+	dirEntries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, de := range dirEntries {
+		if de.IsDir() {
+			continue
+		}
+		name := de.Name()
+		if strings.HasSuffix(name, ".formula.toml") || strings.HasSuffix(name, ".formula.json") {
+			addEntry(name, source, filepath.Join(dir, name))
+		}
+	}
+}
+
+// sortFormulaEntries sorts formula list entries by name
+func sortFormulaEntries(entries []*formulaListEntry) {
+	for i := 1; i < len(entries); i++ {
+		for j := i; j > 0 && entries[j].Name < entries[j-1].Name; j-- {
+			entries[j], entries[j-1] = entries[j-1], entries[j]
+		}
+	}
 }
 
 // runFormulaShow delegates to bd formula show
@@ -636,24 +861,25 @@ func executeConvoyFormula(f *formula.Formula, formulaName, targetRig string) err
 	return nil
 }
 
-// findFormulaFile searches for a formula file by name
+// findFormulaFile searches for a formula file by name using the resolution order:
+// 1. {rig}/.beads/formulas/ — rig-specific overrides
+// 2. {town}/.beads/formulas/ — town-level overrides
+// 3. Built-in (embedded) formulas — compiled defaults
 func findFormulaFile(name string) (string, error) {
-	// Search paths in order
 	searchPaths := []string{}
 
-	// 1. Project .beads/formulas/
-	if cwd, err := os.Getwd(); err == nil {
-		searchPaths = append(searchPaths, filepath.Join(cwd, ".beads", "formulas"))
+	// 1. Rig-level formulas
+	townRoot, townErr := workspace.FindFromCwd()
+	if townErr == nil && townRoot != "" {
+		_, r, rigErr := findCurrentRig(townRoot)
+		if rigErr == nil && r != nil {
+			searchPaths = append(searchPaths, filepath.Join(r.Path, ".beads", "formulas"))
+		}
 	}
 
-	// 2. Town .beads/formulas/
-	if townRoot, err := workspace.FindFromCwd(); err == nil {
+	// 2. Town-level formulas
+	if townErr == nil && townRoot != "" {
 		searchPaths = append(searchPaths, filepath.Join(townRoot, ".beads", "formulas"))
-	}
-
-	// 3. User ~/.beads/formulas/
-	if home, err := os.UserHomeDir(); err == nil {
-		searchPaths = append(searchPaths, filepath.Join(home, ".beads", "formulas"))
 	}
 
 	// Try each path with common extensions
@@ -667,7 +893,16 @@ func findFormulaFile(name string) (string, error) {
 		}
 	}
 
-	return "", fmt.Errorf("formula '%s' not found in search paths", name)
+	// 3. Built-in (embedded) formulas — write to temp file for parsing
+	// GetEmbeddedFormulaContent normalizes name (appends .formula.toml if missing)
+	if content, err := formula.GetEmbeddedFormulaContent(name); err == nil {
+		tmpPath := filepath.Join(os.TempDir(), "gt-formula-"+name+".formula.toml")
+		if writeErr := os.WriteFile(tmpPath, content, 0644); writeErr == nil {
+			return tmpPath, nil
+		}
+	}
+
+	return "", fmt.Errorf("formula '%s' not found in search paths (rig, town, or built-in)", name)
 }
 
 // parseFormulaFile parses a formula file using the formula package's TOML parser.
@@ -971,6 +1206,150 @@ Perform the patrol inspection.
 # description = "Enable verbose output"
 # default = "false"
 `, name, title, name)
+}
+
+// runFormulaExport exports a built-in formula to a local directory for editing
+func runFormulaExport(cmd *cobra.Command, args []string) error {
+	formulaName := args[0]
+
+	// Get the embedded formula content
+	content, err := formula.GetEmbeddedFormulaContent(formulaName)
+	if err != nil {
+		return fmt.Errorf("formula '%s' is not a built-in formula: %w", formulaName, err)
+	}
+
+	// Determine destination directory
+	var destDir string
+	townRoot, townErr := workspace.FindFromCwd()
+
+	if formulaExportRig != "" {
+		// Export to rig-specific directory
+		if townErr != nil {
+			return fmt.Errorf("cannot find town root: %w", townErr)
+		}
+		rigPath := filepath.Join(townRoot, formulaExportRig)
+		if _, err := os.Stat(rigPath); os.IsNotExist(err) {
+			return fmt.Errorf("rig '%s' not found at %s", formulaExportRig, rigPath)
+		}
+		destDir = filepath.Join(rigPath, ".beads", "formulas")
+	} else {
+		// Export to town-level directory (default)
+		if townErr != nil {
+			return fmt.Errorf("cannot find town root: %w", townErr)
+		}
+		destDir = filepath.Join(townRoot, ".beads", "formulas")
+	}
+
+	// Ensure directory exists
+	if err := os.MkdirAll(destDir, 0755); err != nil {
+		return fmt.Errorf("creating formulas directory: %w", err)
+	}
+
+	// Normalize filename
+	filename := formulaName
+	if !strings.HasSuffix(filename, ".formula.toml") && !strings.HasSuffix(filename, ".formula.json") {
+		filename = filename + ".formula.toml"
+	}
+	destPath := filepath.Join(destDir, filename)
+
+	// Check if file already exists
+	if _, err := os.Stat(destPath); err == nil {
+		return fmt.Errorf("formula already exists at %s\nTo re-export, delete the existing file first", destPath)
+	}
+
+	// Write the formula
+	if err := os.WriteFile(destPath, content, 0644); err != nil {
+		return fmt.Errorf("writing formula: %w", err)
+	}
+
+	// Display result
+	level := "town"
+	if formulaExportRig != "" {
+		level = fmt.Sprintf("rig:%s", formulaExportRig)
+	}
+	fmt.Printf("%s Exported built-in formula: %s\n", style.Bold.Render("✓"), formulaName)
+	fmt.Printf("  Level:    %s\n", level)
+	fmt.Printf("  Path:     %s\n", destPath)
+	fmt.Printf("\nThis formula will now override the built-in version.\n")
+	fmt.Printf("Edit it to customize: %s\n", destPath)
+	fmt.Printf("To revert: delete the file (built-in will be used again)\n")
+
+	return nil
+}
+
+// runFormulaValidate validates a formula file for correct syntax and structure
+func runFormulaValidate(cmd *cobra.Command, args []string) error {
+	formulaPath := args[0]
+
+	// Check file exists
+	if _, err := os.Stat(formulaPath); os.IsNotExist(err) {
+		return fmt.Errorf("file not found: %s", formulaPath)
+	}
+
+	type validationResult struct {
+		Path    string   `json:"path"`
+		Valid   bool     `json:"valid"`
+		Name    string   `json:"name,omitempty"`
+		Type    string   `json:"type,omitempty"`
+		Version int      `json:"version,omitempty"`
+		Errors  []string `json:"errors,omitempty"`
+	}
+
+	result := validationResult{
+		Path:  formulaPath,
+		Valid: true,
+	}
+
+	// Step 1: Parse the formula
+	f, parseErr := formula.ParseFile(formulaPath)
+	if parseErr != nil {
+		result.Valid = false
+		result.Errors = append(result.Errors, fmt.Sprintf("parse error: %v", parseErr))
+
+		if formulaValidateJSON {
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			return enc.Encode(result)
+		}
+
+		fmt.Printf("%s %s\n", style.Bold.Render("✗"), formulaPath)
+		fmt.Printf("  Parse error: %v\n", parseErr)
+		return fmt.Errorf("formula validation failed")
+	}
+
+	result.Name = f.Name
+	result.Type = string(f.Type)
+	result.Version = f.Version
+
+	// Step 2: Validate structure
+	if validateErr := f.Validate(); validateErr != nil {
+		result.Valid = false
+		result.Errors = append(result.Errors, fmt.Sprintf("validation error: %v", validateErr))
+	}
+
+	if formulaValidateJSON {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(result)
+	}
+
+	// Human-readable output
+	if result.Valid {
+		fmt.Printf("%s %s\n", style.Bold.Render("✓"), formulaPath)
+		fmt.Printf("  Name:    %s\n", result.Name)
+		fmt.Printf("  Type:    %s\n", result.Type)
+		if result.Version > 0 {
+			fmt.Printf("  Version: %d\n", result.Version)
+		}
+		fmt.Println("  Status:  valid")
+		return nil
+	}
+
+	fmt.Printf("%s %s\n", style.Bold.Render("✗"), formulaPath)
+	for _, e := range result.Errors {
+		fmt.Printf("  %s\n", e)
+	}
+	return fmt.Errorf("formula validation failed")
 }
 
 // promptYesNo asks the user a yes/no question

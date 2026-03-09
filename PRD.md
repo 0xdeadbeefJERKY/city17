@@ -794,17 +794,19 @@ type CostEntry struct {
 
 ---
 
-#### P3.3: User-Editable Molecule Templates
+#### P3.3: User-Editable Molecule Templates ✅ COMPLETED
 
 **Problem**: Molecule formulas (TOML files) are versioned in the codebase and compiled into the binary. Users can't customize patrol behavior, work steps, or add custom steps without modifying source.
 
 **Solution**: User-overridable formula search path.
 
+**Status**: Implemented 2026-03-08. All components delivered:
+
 **Implementation**:
 
 1. Formula resolution order:
-   - `{rig}/formulas/` — rig-specific overrides
-   - `{town}/formulas/` — town-level overrides
+   - `{rig}/.beads/formulas/` — rig-specific overrides
+   - `{town}/.beads/formulas/` — town-level overrides
    - Built-in formulas — compiled defaults
 
 2. Add `gt formula list` — show all formulas with source location
@@ -820,9 +822,19 @@ description = "Run SAST tools and check for OWASP top 10"
 needs = ["implement"]
 ```
 
-**Files to modify**:
-- `internal/formula/` — add search path resolution
-- New: `internal/cmd/formula.go` — formula management commands
+**Files modified**:
+- `internal/formula/embed.go` — added `ListEmbeddedFormulas()` exported function for listing all embedded formula names with hashes
+- `internal/cmd/formula.go` — rewrote `findFormulaFile()` with 3-tier resolution (rig → town → built-in), rewrote `runFormulaList()` with native source-location display, added `runFormulaExport()` and `runFormulaValidate()` functions, added `formulaExportCmd` and `formulaValidateCmd` cobra commands
+
+**Delivered**:
+- Three-tier formula resolution: rig-specific (`{rig}/.beads/formulas/`) → town-level (`{town}/.beads/formulas/`) → built-in (embedded in binary)
+- `gt formula list` rewritten natively (no longer delegates to `bd`) — shows source indicators `[rig]`, `[town]`, `[built-in]` for each formula, override detection, type/description, `--json` flag
+- `gt formula export <name>` — exports built-in formula to town or rig directory for editing, `--rig=NAME` for rig-specific, `--town` for explicit town-level
+- `gt formula validate <path>` — validates TOML parse, required fields, ID uniqueness, dependency reference integrity, cycle detection, `--json` flag
+- `formulaListEntry` type for structured formula listing with source, path, and override info
+- `scanFormulasDir()` helper for scanning formula directories
+- `sortFormulaEntries()` for consistent alphabetical output
+- Built-in fallback in `findFormulaFile()` — writes embedded formula to temp file for parsing when not overridden locally
 
 **Effort**: Medium (2-3 days)
 

@@ -401,3 +401,41 @@
     Added quality_gates to valid rig override keys in validateRigOverrideKey()
   - Note: Go not installed on this machine; verified correctness via manual code review
     (all imports, cross-references, function signatures, and type usage validated)
+
+2026-03-08: P3.3 User-Editable Molecule Templates — COMPLETED
+  - Added ListEmbeddedFormulas() exported function to internal/formula/embed.go
+    Returns map of filename → sha256 hash for all embedded formulas
+    Wraps unexported getEmbeddedFormulas() for use by CLI commands
+  - Rewrote findFormulaFile() in internal/cmd/formula.go with 3-tier resolution:
+    1. {rig}/.beads/formulas/ — rig-specific overrides (uses findCurrentRig for path)
+    2. {town}/.beads/formulas/ — town-level overrides
+    3. Built-in (embedded) formulas — writes to temp file for parsing via ParseFile
+    Previous search path (project → town → user) replaced with rig-aware hierarchy
+  - Rewrote runFormulaList() natively (previously delegated to `bd formula list`):
+    Scans rig, town, and embedded sources in priority order
+    Shows source indicators [rig], [town], [built-in] for each formula
+    Detects and displays "overrides built-in" when rig/town formula shadows embedded
+    Parses each formula for type and description display
+    Sorted alphabetically for consistent output
+    --json flag outputs structured formulaListEntry array
+  - New type: formulaListEntry (Name, Type, Description, Source, Path, Overrides)
+  - New helpers: scanFormulasDir() for directory scanning, sortFormulaEntries() for sorting
+  - New command: gt formula export <name> (internal/cmd/formula.go)
+    Flags: --rig=NAME, --town
+    Exports built-in (embedded) formula content to local directory for editing
+    Default: town-level ({town}/.beads/formulas/)
+    --rig: rig-specific ({rig}/.beads/formulas/)
+    Checks formula exists in embedded FS, prevents overwrite of existing file
+    Displays export path and guidance on override behavior
+  - New command: gt formula validate <path> (internal/cmd/formula.go)
+    Flags: --json
+    Validates TOML parse, required fields, type, step/leg ID uniqueness,
+    dependency reference integrity, cycle detection
+    Human output shows ✓/✗ with name/type/version or error details
+    JSON output: validationResult struct with path, valid, name, type, version, errors
+  - New flag variables: formulaExportRig, formulaExportTown, formulaValidateJSON
+  - Registered formulaExportCmd and formulaValidateCmd in init()
+  - Updated formula command Long description with new commands and search path docs
+  - Added encoding/json import for JSON output in list/validate commands
+  - Note: Go not installed on this machine; verified correctness via manual code review
+    (all imports, cross-references, function signatures, and type usage validated)

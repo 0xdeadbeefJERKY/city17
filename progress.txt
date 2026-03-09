@@ -372,3 +372,32 @@
     Added cost_tier, max_polecats, spending_limits, operational to valid keys list
   - Note: Go not installed on this machine; verified correctness via manual code review
     (all imports, cross-references, function signatures, and type usage validated)
+
+2026-03-08: P3.2 Custom Quality Gates — COMPLETED
+  - Added QualityGatesConfig struct to internal/config/types.go
+    (PreCommit, PreMerge, PostMerge, TimeoutSeconds, RetryOnFlaky, FlakyRetryCount, Parallel)
+  - Added 4 nil-safe accessor methods: IsRetryOnFlaky(), IsParallel(),
+    GetFlakyRetryCount(), GetTimeoutSeconds()
+  - Added QualityGates *QualityGatesConfig field to RigSettings struct
+  - New file: internal/cmd/gates.go
+    gt gates list <rig> — displays gates by stage with settings, --json flag
+    gt gates run <rig> <stage> — executes gates with parallel/sequential,
+      timeout, flaky retry, --json and --timeout flags
+    Valid stages: pre_commit, pre_merge, post_merge
+    Core functions: executeGateStage(), runGateCommand(), executeOneGateCommand()
+    Exported: LoadQualityGatesForRig(), LoadQualityGatesFromCwd(),
+      GatesToRefinery(), SortedGateNames()
+    Types: GateStageResult, GateCommandResult, GateEntry
+  - Modified internal/refinery/engineer.go
+    Added config import for rig settings access
+    Added loadQualityGatesFromSettings() — loads quality_gates.pre_merge
+      from rig settings/config.json when no explicit merge_queue.gates configured
+    Converts pre_merge commands to refinery GateConfig entries with timeout
+    Applies parallel and retry settings from quality gates config
+    Called at end of LoadConfig() as fallback gate source
+  - Updated internal/cmd/rig_settings.go
+    Added quality_gates to valid top-level keys list
+  - Updated internal/cmd/config_rig.go
+    Added quality_gates to valid rig override keys in validateRigOverrideKey()
+  - Note: Go not installed on this machine; verified correctness via manual code review
+    (all imports, cross-references, function signatures, and type usage validated)

@@ -310,6 +310,7 @@ func validateRigOverrideKey(keyPath string) error {
 		"namepool",
 		"crew",
 		"workflow",
+		"quality_gates",
 	}
 
 	parts := strings.Split(keyPath, ".")

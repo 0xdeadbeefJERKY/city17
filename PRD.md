@@ -742,11 +742,13 @@ type CostEntry struct {
 
 ---
 
-#### P3.2: Custom Quality Gates
+#### P3.2: Custom Quality Gates ✅ COMPLETED
 
 **Problem**: Quality gates (test, lint, build) are defined in formula TOML files and not easily customizable per-rig. Users must modify formulas or rely on setup_command/test_command fields.
 
 **Solution**: First-class quality gate configuration.
+
+**Status**: Implemented 2026-03-08. All components delivered:
 
 **Implementation**:
 
@@ -769,10 +771,24 @@ type CostEntry struct {
 4. Add `gt gates run <gate-name>` for manual gate execution
 5. Gate results tracked in beads for cost attribution
 
-**Files to modify**:
-- `internal/config/types.go` — add `QualityGates` struct
-- `internal/refinery/batch.go` — read gates from config
-- Formula files — parameterize gate steps
+**Files modified**:
+- `internal/config/types.go` — added `QualityGatesConfig` struct with PreCommit, PreMerge, PostMerge, TimeoutSeconds, RetryOnFlaky, FlakyRetryCount, Parallel fields; added `QualityGates` field to `RigSettings`
+- `internal/refinery/engineer.go` — added `loadQualityGatesFromSettings()` to bridge quality_gates config with existing gate execution system; called when no explicit merge_queue.gates are configured
+- New: `internal/cmd/gates.go` — `gt gates list <rig>`, `gt gates run <rig> <stage>` commands with `--json` and `--timeout` flags
+- `internal/cmd/rig_settings.go` — added `quality_gates` to valid keys list
+- `internal/cmd/config_rig.go` — added `quality_gates` to valid rig override keys
+
+**Delivered**:
+- `QualityGatesConfig` struct in `internal/config/types.go` with 7 fields (pre_commit, pre_merge, post_merge, timeout_seconds, retry_on_flaky, flaky_retry_count, parallel)
+- 4 nil-safe accessor methods: `IsRetryOnFlaky()`, `IsParallel()`, `GetFlakyRetryCount()`, `GetTimeoutSeconds()`
+- `QualityGates` field on `RigSettings` for per-rig quality gate configuration
+- `gt gates list <rig>` — displays gates organized by stage with settings summary, `--json` flag
+- `gt gates run <rig> <stage>` — executes gate commands with parallel/sequential modes, per-gate timeout, flaky retry support, `--json` and `--timeout` flags
+- Refinery integration via `loadQualityGatesFromSettings()` — automatically converts `quality_gates.pre_merge` commands into refinery-compatible gates when no explicit `merge_queue.gates` are configured
+- `executeGateStage()` core function for running gate commands with context timeout, parallel/sequential execution, and retry logic
+- `LoadQualityGatesForRig()` and `LoadQualityGatesFromCwd()` exported helper functions
+- `GatesToRefinery()` bridge function for converting quality_gates to refinery gate format
+- Updated valid keys in `rig_settings.go` and `config_rig.go` for `quality_gates` prefix
 
 **Effort**: Medium (2-3 days)
 

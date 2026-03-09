@@ -794,6 +794,11 @@ type RigSettings struct {
 	// Operational configures per-rig operational threshold overrides.
 	// Deep-merged over town-level operational config.
 	Operational *OperationalConfig `json:"operational,omitempty"`
+
+	// QualityGates configures per-rig quality gate commands organized by stage.
+	// Provides first-class gate configuration for pre_commit, pre_merge, and post_merge stages.
+	// When configured, pre_merge gates replace the legacy merge_queue.test_command for the refinery.
+	QualityGates *QualityGatesConfig `json:"quality_gates,omitempty"`
 }
 
 // CrewConfig represents crew workspace settings for a rig.
@@ -1400,6 +1405,75 @@ func DefaultMergeQueueConfig() *MergeQueueConfig {
 		MaxConcurrent:                    1,
 		StaleClaimTimeout:               "30m",
 	}
+}
+
+// QualityGatesConfig represents configurable quality gate definitions for a rig.
+// Gates are organized by stage: pre_commit (before commit), pre_merge (before merge),
+// and post_merge (after merge). This provides first-class quality gate configuration
+// that replaces the legacy merge_queue.test_command approach.
+type QualityGatesConfig struct {
+	// PreCommit is a list of commands to run before committing.
+	// Used by polecats during the self-review step.
+	PreCommit []string `json:"pre_commit,omitempty"`
+
+	// PreMerge is a list of commands to run before merging.
+	// Used by the refinery as quality gates.
+	PreMerge []string `json:"pre_merge,omitempty"`
+
+	// PostMerge is a list of commands to run after merging.
+	// Used by the refinery for post-merge validation (e.g., e2e tests).
+	PostMerge []string `json:"post_merge,omitempty"`
+
+	// TimeoutSeconds is the default timeout for each gate command.
+	// Zero means no timeout. Can be overridden per-gate using the extended syntax.
+	TimeoutSeconds int `json:"timeout_seconds,omitempty"`
+
+	// RetryOnFlaky controls whether to retry failed gate commands.
+	RetryOnFlaky *bool `json:"retry_on_flaky,omitempty"`
+
+	// FlakyRetryCount is the number of retries for flaky gate failures.
+	// Only used when RetryOnFlaky is true. Defaults to 1.
+	FlakyRetryCount int `json:"flaky_retry_count,omitempty"`
+
+	// Parallel controls whether gates within a stage run concurrently.
+	// Defaults to true for pre_merge, false for pre_commit.
+	Parallel *bool `json:"parallel,omitempty"`
+}
+
+// IsRetryOnFlaky returns whether flaky retries are enabled.
+// Nil-safe, defaults to false.
+func (c *QualityGatesConfig) IsRetryOnFlaky() bool {
+	if c == nil || c.RetryOnFlaky == nil {
+		return false
+	}
+	return *c.RetryOnFlaky
+}
+
+// IsParallel returns whether gates run in parallel.
+// Nil-safe, defaults to true.
+func (c *QualityGatesConfig) IsParallel() bool {
+	if c == nil || c.Parallel == nil {
+		return true
+	}
+	return *c.Parallel
+}
+
+// GetFlakyRetryCount returns the flaky retry count.
+// Nil-safe, defaults to 1.
+func (c *QualityGatesConfig) GetFlakyRetryCount() int {
+	if c == nil || c.FlakyRetryCount <= 0 {
+		return 1
+	}
+	return c.FlakyRetryCount
+}
+
+// GetTimeoutSeconds returns the default timeout for gate commands.
+// Nil-safe, defaults to 300 (5 minutes).
+func (c *QualityGatesConfig) GetTimeoutSeconds() int {
+	if c == nil || c.TimeoutSeconds <= 0 {
+		return 300
+	}
+	return c.TimeoutSeconds
 }
 
 // NamepoolConfig represents namepool settings for themed polecat names.

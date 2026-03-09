@@ -496,3 +496,41 @@
     --json flag for programmatic access
   - Note: Go not installed on this machine; verified correctness via manual code review
     (all imports, cross-references, function signatures, and type usage validated)
+
+2026-03-08: P3.5 Role Template Customization — COMPLETED
+  - Added ListEmbeddedRoleTemplates() to internal/templates/templates.go
+    Returns map of template filename → SHA256 hash for all embedded role templates
+    Uses crypto/sha256 and encoding/hex (new imports)
+  - Added GetEmbeddedRoleTemplateContent() to internal/templates/templates.go
+    Returns raw content of embedded role template by name (with or without .md.tmpl suffix)
+  - Added NewFromFile() to internal/templates/templates.go
+    Creates Templates instance with custom file overriding a specific role template
+    Loads all embedded templates via ParseFS, then overrides target with custom content
+    Message templates loaded normally from embedded FS
+    Added strings import for HasSuffix check
+  - Modified outputPrimeContext() in internal/cmd/prime_output.go
+    Refactored to use resolveRoleTemplate() for 3-tier template resolution
+    resolveRoleTemplate() checks: rig → town → built-in templates
+    Rig path: {rig}/templates/roles/<role>.md.tmpl
+    Town path: {town}/templates/roles/<role>.md.tmpl
+    Falls back to templates.New() (built-in) if no custom template found
+    Uses templates.NewFromFile() when custom template found on disk
+  - New file: internal/cmd/template.go
+    gt template list — shows all role templates with source indicators
+      [rig], [town], [built-in] tags, override detection, --json flag
+      Sorted alphabetically, uses scanTemplatesDir() helper
+    gt template export <role> — exports built-in template to local directory
+      Default: town-level ({town}/templates/roles/)
+      --rig=NAME: rig-specific ({rig}/templates/roles/)
+      Prevents overwrite of existing files
+      Displays template variables reference in output
+    gt template diff <role> — compares custom vs built-in template
+      SHA256 hash comparison, size comparison, source identification
+      --json flag for programmatic access
+      Reports "using built-in" when no custom override exists
+    templateListEntry type for structured output
+    scanTemplatesDir() for scanning template directories
+    Registered templateCmd with list/export/diff subcommands in init()
+    GroupID: GroupWork, aliases: ["templates"]
+  - Note: Go not installed on this machine; verified correctness via manual code review
+    (all imports, cross-references, function signatures, and type usage validated)

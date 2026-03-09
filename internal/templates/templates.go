@@ -3,12 +3,15 @@ package templates
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"text/template"
 
@@ -169,6 +172,76 @@ func (t *Templates) RoleNames() []string {
 // MessageNames returns the list of available message templates.
 func (t *Templates) MessageNames() []string {
 	return []string{"spawn", "nudge", "escalation", "handoff"}
+}
+
+// ListEmbeddedRoleTemplates returns a map of role name -> sha256 hash for all embedded role templates.
+func ListEmbeddedRoleTemplates() (map[string]string, error) {
+	entries, err := templateFS.ReadDir("roles")
+	if err != nil {
+		return nil, fmt.Errorf("reading roles directory: %w", err)
+	}
+	result := make(map[string]string)
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		content, err := templateFS.ReadFile("roles/" + entry.Name())
+		if err != nil {
+			return nil, fmt.Errorf("reading %s: %w", entry.Name(), err)
+		}
+		hash := sha256.Sum256(content)
+		result[entry.Name()] = hex.EncodeToString(hash[:])
+	}
+	return result, nil
+}
+
+// GetEmbeddedRoleTemplateContent returns the raw content of an embedded role template.
+// The name can be with or without the .md.tmpl suffix.
+func GetEmbeddedRoleTemplateContent(name string) ([]byte, error) {
+	filename := name
+	if !strings.HasSuffix(filename, ".md.tmpl") {
+		filename = filename + ".md.tmpl"
+	}
+	content, err := templateFS.ReadFile("roles/" + filename)
+	if err != nil {
+		return nil, fmt.Errorf("embedded role template %q not found: %w", name, err)
+	}
+	return content, nil
+}
+
+// NewFromFile creates a Templates instance that loads a specific role template from
+// a file path on disk, falling back to embedded templates for other roles and messages.
+func NewFromFile(roleName, filePath string) (*Templates, error) {
+	t := &Templates{}
+
+	// Read the custom template file
+	customContent, err := os.ReadFile(filePath)
+	if err != nil {
+		return nil, fmt.Errorf("reading custom template %s: %w", filePath, err)
+	}
+
+	// Start with all embedded role templates
+	roleTempl, err := template.New("").Funcs(templateFuncs).ParseFS(templateFS, "roles/*.md.tmpl")
+	if err != nil {
+		return nil, fmt.Errorf("parsing role templates: %w", err)
+	}
+
+	// Override the specific role template with custom content
+	templateName := roleName + ".md.tmpl"
+	_, err = roleTempl.New(templateName).Parse(string(customContent))
+	if err != nil {
+		return nil, fmt.Errorf("parsing custom template %s: %w", filePath, err)
+	}
+	t.roleTemplates = roleTempl
+
+	// Parse message templates normally
+	msgTempl, err := template.New("").Funcs(templateFuncs).ParseFS(templateFS, "messages/*.md.tmpl")
+	if err != nil {
+		return nil, fmt.Errorf("parsing message templates: %w", err)
+	}
+	t.messageTemplates = msgTempl
+
+	return t, nil
 }
 
 // CreateMayorCLAUDEmd creates the Mayor's CLAUDE.md file at the specified directory.

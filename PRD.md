@@ -910,11 +910,13 @@ needs = ["implement"]
 
 ---
 
-#### P3.5: Role Template Customization
+#### P3.5: Role Template Customization ✅ COMPLETED
 
 **Problem**: Role templates (polecat-CLAUDE.md, witness-CLAUDE.md) are compiled into the binary. Users can't adjust agent instructions without rebuilding.
 
 **Solution**: User-overridable template search path (same pattern as P3.3).
+
+**Status**: Implemented 2026-03-08. All components delivered:
 
 **Implementation**:
 
@@ -925,11 +927,24 @@ needs = ["implement"]
 
 2. Add `gt template export <role>` — export built-in template for editing
 3. Add `gt template diff <role>` — show differences from built-in
-4. Template variables available: `{{.RigName}}`, `{{.TownName}}`, `{{.Agent}}`, `{{.CostTier}}`
+4. Template variables available: `{{.Role}}`, `{{.RigName}}`, `{{.TownName}}`, `{{.WorkDir}}`, `{{.DefaultBranch}}`, `{{.Polecat}}`, `{{.MayorSession}}`, `{{.DeaconSession}}`, `{{ cmd }}`
 
-**Files to modify**:
-- `internal/templates/` — add search path resolution
-- `internal/cmd/prime.go` — use resolved template path
+**Files modified**:
+- `internal/templates/templates.go` — added `ListEmbeddedRoleTemplates()`, `GetEmbeddedRoleTemplateContent()`, `NewFromFile()` functions
+- `internal/cmd/prime_output.go` — added `resolveRoleTemplate()` with 3-tier search (rig → town → built-in), refactored `outputPrimeContext()` to use it
+- New: `internal/cmd/template.go` — `gt template list`, `gt template export <role>`, `gt template diff <role>` commands
+
+**Delivered**:
+- Three-tier template resolution: rig-specific (`{rig}/templates/roles/`) → town-level (`{town}/templates/roles/`) → built-in (embedded in binary)
+- `ListEmbeddedRoleTemplates()` — returns map of template filename → SHA256 hash for all embedded role templates
+- `GetEmbeddedRoleTemplateContent(name)` — returns raw content of an embedded role template
+- `NewFromFile(roleName, filePath)` — creates Templates instance with a custom file overriding a specific role template
+- `resolveRoleTemplate()` in prime_output.go — 3-tier resolution that checks rig, town, then built-in template paths
+- `gt template list` — shows all templates with source indicators `[rig]`, `[town]`, `[built-in]`, override detection, `--json` flag
+- `gt template export <role>` — exports built-in template to town or rig directory for editing, `--rig=NAME` for rig-specific
+- `gt template diff <role>` — compares custom vs built-in template by hash, shows size comparison, `--json` flag
+- `templateListEntry` type for structured template listing with source, path, and override info
+- `scanTemplatesDir()` helper for scanning template directories
 
 **Effort**: Low-Medium (1-2 days)
 

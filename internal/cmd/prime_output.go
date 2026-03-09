@@ -21,15 +21,12 @@ import (
 
 // outputPrimeContext outputs the role-specific context using templates or fallback.
 // Returns the rendered template content (empty string when using fallback path).
+//
+// Template resolution order (highest priority first):
+//  1. {rig}/templates/roles/<role>.md.tmpl  — rig-specific override
+//  2. {town}/templates/roles/<role>.md.tmpl — town-level override
+//  3. Built-in templates (compiled into binary)
 func outputPrimeContext(ctx RoleContext) (string, error) {
-	// Try to use templates first
-	tmpl, err := templates.New()
-	if err != nil {
-		// Fall back to hardcoded output if templates fail
-		outputPrimeContextFallback(ctx)
-		return "", nil
-	}
-
 	// Map role to template name
 	var roleName string
 	switch ctx.Role {
@@ -51,6 +48,14 @@ func outputPrimeContext(ctx RoleContext) (string, error) {
 		roleName = "dog"
 	default:
 		// Unknown role - use fallback
+		outputPrimeContextFallback(ctx)
+		return "", nil
+	}
+
+	// Try to resolve custom template from rig or town level
+	tmpl, err := resolveRoleTemplate(ctx, roleName)
+	if err != nil {
+		// Fall back to hardcoded output if templates fail
 		outputPrimeContextFallback(ctx)
 		return "", nil
 	}
@@ -89,6 +94,33 @@ func outputPrimeContext(ctx RoleContext) (string, error) {
 
 	fmt.Print(output)
 	return output, nil
+}
+
+// resolveRoleTemplate resolves a role template using 3-tier search:
+//  1. {rig}/templates/roles/<role>.md.tmpl
+//  2. {town}/templates/roles/<role>.md.tmpl
+//  3. Built-in (embedded) templates
+func resolveRoleTemplate(ctx RoleContext, roleName string) (*templates.Templates, error) {
+	templateFile := roleName + ".md.tmpl"
+
+	// 1. Check rig-level override
+	if ctx.Rig != "" && ctx.TownRoot != "" {
+		rigPath := filepath.Join(ctx.TownRoot, ctx.Rig, "templates", "roles", templateFile)
+		if _, err := os.Stat(rigPath); err == nil {
+			return templates.NewFromFile(roleName, rigPath)
+		}
+	}
+
+	// 2. Check town-level override
+	if ctx.TownRoot != "" {
+		townPath := filepath.Join(ctx.TownRoot, "templates", "roles", templateFile)
+		if _, err := os.Stat(townPath); err == nil {
+			return templates.NewFromFile(roleName, townPath)
+		}
+	}
+
+	// 3. Fall back to built-in templates
+	return templates.New()
 }
 
 func outputPrimeContextFallback(ctx RoleContext) {

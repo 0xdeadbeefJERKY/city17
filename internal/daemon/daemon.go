@@ -99,6 +99,23 @@ type Daemon struct {
 	// lastMaintenanceRun tracks when scheduled maintenance last ran.
 	// Only accessed from heartbeat loop goroutine - no sync needed.
 	lastMaintenanceRun time.Time
+
+	// lastPolecatActivity tracks when polecats were last seen active.
+	// Used by patrol scaling to determine active vs idle intervals.
+	// Only accessed from heartbeat loop goroutine - no sync needed.
+	lastPolecatActivity time.Time
+
+	// patrolScaling tracks patrol scaling state for logging.
+	// Only accessed from heartbeat loop goroutine - no sync needed.
+	patrolScaling patrolScalingState
+}
+
+// patrolScalingState tracks patrol scaling decisions for logging.
+type patrolScalingState struct {
+	mode            string        // "active", "idle", "fixed"
+	currentInterval time.Duration // what interval is being used
+	activePolecats  int           // count of active polecats
+	lastActivity    time.Time     // when polecats were last active
 }
 
 // sessionDeath records a detected session death for mass death analysis.
@@ -551,8 +568,8 @@ func (d *Daemon) Run() error {
 		case <-timer.C:
 			d.heartbeat(state)
 
-			// Fixed recovery interval (no activity-based backoff)
-			timer.Reset(d.recoveryHeartbeatInterval())
+			// Activity-aware patrol interval (scales with polecat activity)
+			timer.Reset(d.computePatrolInterval())
 		}
 	}
 }
@@ -563,6 +580,80 @@ func (d *Daemon) Run() error {
 // Default: 3 minutes — fast enough to detect stuck agents promptly.
 func (d *Daemon) recoveryHeartbeatInterval() time.Duration {
 	return d.loadOperationalConfig().GetDaemonConfig().RecoveryHeartbeatIntervalD()
+}
+
+// computePatrolInterval returns the patrol interval based on polecat activity.
+// When patrol scaling is configured in adaptive mode, the interval scales:
+//   - Active polecats present: use active interval (default 1 min)
+//   - Recently active (within idle threshold): use transitional interval (midpoint)
+//   - Idle: use idle interval (default 15 min)
+//
+// Falls back to the fixed recovery heartbeat interval when patrol scaling
+// is not configured or mode is not "adaptive".
+func (d *Daemon) computePatrolInterval() time.Duration {
+	oc := d.loadOperationalConfig()
+	psc := oc.GetPatrolScalingConfig()
+
+	if !psc.IsAdaptive() {
+		interval := d.recoveryHeartbeatInterval()
+		d.patrolScaling = patrolScalingState{
+			mode:            "fixed",
+			currentInterval: interval,
+		}
+		return interval
+	}
+
+	// Count active polecat sessions via tmux.
+	activePolecats := 0
+	sessions, err := d.tmux.ListSessions()
+	if err != nil {
+		d.logger.Printf("Warning: patrol scaling: failed to list sessions: %v", err)
+		// Fall back to recovery interval on error.
+		return d.recoveryHeartbeatInterval()
+	}
+	for _, name := range sessions {
+		if strings.Contains(name, "-polecat-") {
+			activePolecats++
+		}
+	}
+
+	now := time.Now()
+	var interval time.Duration
+	var mode string
+
+	if activePolecats > 0 {
+		d.lastPolecatActivity = now
+		interval = psc.ActiveIntervalD()
+		mode = "active"
+	} else if !d.lastPolecatActivity.IsZero() && now.Sub(d.lastPolecatActivity) < psc.IdleThresholdD() {
+		// Transitional: midpoint between active and idle intervals.
+		active := psc.ActiveIntervalD()
+		idle := psc.IdleIntervalD()
+		interval = (active + idle) / 2
+		mode = "idle"
+	} else {
+		interval = psc.IdleIntervalD()
+		mode = "idle"
+	}
+
+	// Cap at max interval.
+	if maxInterval := psc.MaxIntervalD(); interval > maxInterval {
+		interval = maxInterval
+	}
+
+	// Log scaling decision when state changes.
+	if mode != d.patrolScaling.mode || activePolecats != d.patrolScaling.activePolecats {
+		d.logger.Printf("Patrol scaling: mode=%s interval=%v active_polecats=%d", mode, interval, activePolecats)
+	}
+
+	d.patrolScaling = patrolScalingState{
+		mode:            mode,
+		currentInterval: interval,
+		activePolecats:  activePolecats,
+		lastActivity:    d.lastPolecatActivity,
+	}
+
+	return interval
 }
 
 // heartbeat performs one heartbeat cycle.
@@ -643,6 +734,9 @@ func (d *Daemon) heartbeat(state *State) {
 	} else {
 		d.logger.Printf("Handler patrol disabled in config, skipping")
 	}
+
+	// 6.6. Handle idle polecat lifecycle: suspend/remove idle polecats
+	d.handleIdlePolecats()
 
 	// 7. Process lifecycle requests
 	d.processLifecycleRequests()

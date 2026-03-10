@@ -340,6 +340,44 @@ func checkHandoffMarker(workDir string) {
 	outputHandoffWarning(prevSession)
 }
 
+// sessionCounterPath returns the path to the session counter file.
+func sessionCounterPath(workDir string) string {
+	return filepath.Join(workDir, constants.DirRuntime, "session-count")
+}
+
+// readSessionCounter reads the consecutive handoff count since last cold start.
+// Returns 0 if no counter exists (cold start).
+func readSessionCounter(workDir string) int {
+	data, err := os.ReadFile(sessionCounterPath(workDir))
+	if err != nil {
+		return 0
+	}
+	lines := strings.SplitN(strings.TrimSpace(string(data)), "\n", 2)
+	if len(lines) == 0 {
+		return 0
+	}
+	var count int
+	if _, err := fmt.Sscanf(lines[0], "%d", &count); err != nil {
+		return 0
+	}
+	return count
+}
+
+// incrementSessionCounter increments the handoff counter.
+// Called on voluntary and compact handoffs to track sessions since cold start.
+func incrementSessionCounter(workDir string) {
+	count := readSessionCounter(workDir) + 1
+	runtimeDir := filepath.Join(workDir, constants.DirRuntime)
+	_ = os.MkdirAll(runtimeDir, 0755)
+	content := fmt.Sprintf("%d\n%s\n", count, time.Now().Format(time.RFC3339))
+	_ = os.WriteFile(sessionCounterPath(workDir), []byte(content), 0644)
+}
+
+// resetSessionCounter resets the handoff counter (on cold start).
+func resetSessionCounter(workDir string) {
+	_ = os.Remove(sessionCounterPath(workDir))
+}
+
 // checkHandoffMarkerDryRun checks for handoff marker without removing it (for --dry-run).
 func checkHandoffMarkerDryRun(workDir string) {
 	markerPath := filepath.Join(workDir, constants.DirRuntime, constants.FileHandoffMarker)

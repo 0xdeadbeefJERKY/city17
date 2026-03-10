@@ -138,6 +138,14 @@ func (h *APIHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.handleSSE(w, r)
 	case path == "/session/preview" && r.Method == http.MethodGet:
 		h.handleSessionPreview(w, r)
+	case path == "/costs/live" && r.Method == http.MethodGet:
+		h.handleCostsLive(w, r)
+	case path == "/costs/analyze" && r.Method == http.MethodGet:
+		h.handleCostsAnalyze(w, r)
+	case path == "/costs/convoy" && r.Method == http.MethodGet:
+		h.handleCostsConvoy(w, r)
+	case path == "/costs/forecast" && r.Method == http.MethodGet:
+		h.handleCostsForecast(w, r)
 	default:
 		http.Error(w, "Not found", http.StatusNotFound)
 	}
@@ -2155,4 +2163,91 @@ func (h *APIHandler) computeDashboardHash(ctx context.Context) string {
 
 	h256 := sha256.Sum256([]byte(strings.Join(parts, "|")))
 	return fmt.Sprintf("%x", h256[:8])
+}
+
+// CostsLiveResponse is the JSON response from /api/costs/live.
+type CostsLiveResponse struct {
+	Success    bool             `json:"success"`
+	Sessions   []CostsLiveAgent `json:"sessions"`
+	TotalLive  float64          `json:"total_live_usd"`
+	TotalToday float64          `json:"total_today_usd"`
+	Timestamp  string           `json:"timestamp"`
+}
+
+// CostsLiveAgent represents a single agent's live cost data.
+type CostsLiveAgent struct {
+	Session string  `json:"session"`
+	Role    string  `json:"role"`
+	Rig     string  `json:"rig,omitempty"`
+	Worker  string  `json:"worker,omitempty"`
+	Model   string  `json:"model,omitempty"`
+	CostUSD float64 `json:"cost_usd"`
+	Running bool    `json:"running"`
+}
+
+// handleCostsLive returns live cost data for all running sessions.
+func (h *APIHandler) handleCostsLive(w http.ResponseWriter, r *http.Request) {
+	output, err := h.runGtCommand(r.Context(), 15*time.Second, []string{"costs", "live", "--json"})
+	if err != nil {
+		h.sendError(w, fmt.Sprintf("Failed to get live costs: %v", err), http.StatusInternalServerError)
+		return
+	}
+
+	// Pass through the JSON output directly
+	w.Header().Set("Content-Type", "application/json")
+	w.Write([]byte(output))
+}
+
+// handleCostsConvoy returns cost data for a specific convoy.
+// GET /api/costs/convoy?id=<convoy-id>&days=30
+func (h *APIHandler) handleCostsConvoy(w http.ResponseWriter, r *http.Request) {
+	convoyID := r.URL.Query().Get("id")
+	if convoyID == "" {
+		h.sendError(w, "missing required 'id' query parameter", http.StatusBadRequest)
+		return
+	}
+	days := r.URL.Query().Get("days")
+	if days == "" {
+		days = "30"
+	}
+	args := []string{"convoy", "costs", convoyID, "--days", days, "--json"}
+	output, err := h.runGtCommand(r.Context(), 15*time.Second, args)
+	if err != nil {
+		h.sendError(w, fmt.Sprintf("Failed to get convoy costs: %v", err), http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.Write([]byte(output))
+}
+
+// handleCostsAnalyze returns token-level cost analysis.
+func (h *APIHandler) handleCostsAnalyze(w http.ResponseWriter, r *http.Request) {
+	args := []string{"costs", "analyze", "--json"}
+	if days := r.URL.Query().Get("days"); days != "" {
+		args = append(args, "--days", days)
+	}
+	if r.URL.Query().Get("week") == "true" {
+		args = append(args, "--week")
+	}
+	output, err := h.runGtCommand(r.Context(), 15*time.Second, args)
+	if err != nil {
+		h.sendError(w, fmt.Sprintf("Failed to analyze costs: %v", err), http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.Write([]byte(output))
+}
+
+// handleCostsForecast returns spend forecast data.
+// GET /api/costs/forecast
+func (h *APIHandler) handleCostsForecast(w http.ResponseWriter, r *http.Request) {
+	output, err := h.runGtCommand(r.Context(), 15*time.Second, []string{"costs", "forecast", "--json"})
+	if err != nil {
+		h.sendError(w, fmt.Sprintf("Failed to get cost forecast: %v", err), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Write([]byte(output))
 }

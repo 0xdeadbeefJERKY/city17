@@ -59,6 +59,7 @@ type ScheduleOptions struct {
 	Agent       string   // Agent override (e.g., "gemini", "codex")
 	HookRawBead bool     // Hook raw bead without default formula
 	Ralph       bool     // Ralph Wiggum loop mode
+	Priority    string   // Dispatch priority: "normal" (default) or "critical"
 }
 
 // scheduleBead schedules a bead for deferred dispatch via the capacity scheduler.
@@ -86,6 +87,11 @@ func scheduleBead(beadID, rigName string, opts ScheduleOptions) error {
 	info, err := getBeadInfo(beadID)
 	if err != nil {
 		return fmt.Errorf("checking bead status: %w", err)
+	}
+
+	// Backpressure: check queue depth before allowing new scheduling.
+	if backErr := checkBackpressure(townRoot, opts.Priority); backErr != nil {
+		return backErr
 	}
 
 	// Idempotency: check for existing open sling context for this work bead.
@@ -161,6 +167,9 @@ func scheduleBead(beadID, rigName string, opts ScheduleOptions) error {
 	if opts.Ralph {
 		fields.Mode = "ralph"
 	}
+	if opts.Priority == capacity.PriorityCritical {
+		fields.Priority = capacity.PriorityCritical
+	}
 	fields.Owned = opts.Owned
 
 	// Create sling context bead — single atomic operation. No two-step write.
@@ -227,6 +236,7 @@ func runBatchSchedule(beadIDs []string, rigName string) error {
 			Agent:       slingAgent,
 			HookRawBead: slingHookRawBead,
 			Ralph:       slingRalph,
+			Priority:    slingPriority,
 		})
 		if err != nil {
 			fmt.Printf("  %s %s: %v\n", style.Dim.Render("✗"), beadID, err)
@@ -260,6 +270,53 @@ func resolveFormula(explicit string, hookRawBead bool) string {
 		return explicit
 	}
 	return "mol-polecat-work"
+}
+
+// checkBackpressure checks if the scheduler queue depth exceeds the configured limit.
+// Critical-priority beads bypass backpressure limits.
+func checkBackpressure(townRoot, priority string) error {
+	settingsPath := config.TownSettingsPath(townRoot)
+	settings, err := config.LoadOrCreateTownSettings(settingsPath)
+	if err != nil {
+		return nil // Fail open — don't block scheduling on config errors
+	}
+
+	schedulerCfg := settings.Scheduler
+	if schedulerCfg == nil {
+		return nil
+	}
+
+	bp := schedulerCfg.GetBackpressure()
+	if !bp.Enabled {
+		return nil
+	}
+
+	// Critical-priority beads bypass backpressure
+	if priority == capacity.PriorityCritical {
+		return nil
+	}
+
+	// Count current queue depth
+	allContexts, err := listAllSlingContexts(townRoot)
+	if err != nil {
+		return nil // Fail open
+	}
+
+	queueDepth := len(allContexts)
+	limit := bp.QueueDepthLimitV()
+	warning := bp.QueueDepthWarningV()
+
+	if queueDepth >= limit {
+		return fmt.Errorf("scheduler queue is full (%d/%d beads)\nUse --priority critical to bypass, or gt scheduler clear to remove beads",
+			queueDepth, limit)
+	}
+
+	if queueDepth >= warning {
+		fmt.Fprintf(os.Stderr, "%s Scheduler queue depth: %d/%d (warning threshold: %d)\n",
+			style.Warning.Render("⚠"), queueDepth, limit, warning)
+	}
+
+	return nil
 }
 
 // areScheduled returns a set of bead IDs that have open sling contexts.

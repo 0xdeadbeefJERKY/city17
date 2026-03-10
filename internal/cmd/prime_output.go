@@ -21,15 +21,12 @@ import (
 
 // outputPrimeContext outputs the role-specific context using templates or fallback.
 // Returns the rendered template content (empty string when using fallback path).
+//
+// Template resolution order (highest priority first):
+//  1. {rig}/templates/roles/<role>.md.tmpl  — rig-specific override
+//  2. {town}/templates/roles/<role>.md.tmpl — town-level override
+//  3. Built-in templates (compiled into binary)
 func outputPrimeContext(ctx RoleContext) (string, error) {
-	// Try to use templates first
-	tmpl, err := templates.New()
-	if err != nil {
-		// Fall back to hardcoded output if templates fail
-		outputPrimeContextFallback(ctx)
-		return "", nil
-	}
-
 	// Map role to template name
 	var roleName string
 	switch ctx.Role {
@@ -51,6 +48,14 @@ func outputPrimeContext(ctx RoleContext) (string, error) {
 		roleName = "dog"
 	default:
 		// Unknown role - use fallback
+		outputPrimeContextFallback(ctx)
+		return "", nil
+	}
+
+	// Try to resolve custom template from rig or town level
+	tmpl, err := resolveRoleTemplate(ctx, roleName)
+	if err != nil {
+		// Fall back to hardcoded output if templates fail
 		outputPrimeContextFallback(ctx)
 		return "", nil
 	}
@@ -89,6 +94,33 @@ func outputPrimeContext(ctx RoleContext) (string, error) {
 
 	fmt.Print(output)
 	return output, nil
+}
+
+// resolveRoleTemplate resolves a role template using 3-tier search:
+//  1. {rig}/templates/roles/<role>.md.tmpl
+//  2. {town}/templates/roles/<role>.md.tmpl
+//  3. Built-in (embedded) templates
+func resolveRoleTemplate(ctx RoleContext, roleName string) (*templates.Templates, error) {
+	templateFile := roleName + ".md.tmpl"
+
+	// 1. Check rig-level override
+	if ctx.Rig != "" && ctx.TownRoot != "" {
+		rigPath := filepath.Join(ctx.TownRoot, ctx.Rig, "templates", "roles", templateFile)
+		if _, err := os.Stat(rigPath); err == nil {
+			return templates.NewFromFile(roleName, rigPath)
+		}
+	}
+
+	// 2. Check town-level override
+	if ctx.TownRoot != "" {
+		townPath := filepath.Join(ctx.TownRoot, "templates", "roles", templateFile)
+		if _, err := os.Stat(townPath); err == nil {
+			return templates.NewFromFile(roleName, townPath)
+		}
+	}
+
+	// 3. Fall back to built-in templates
+	return templates.New()
 }
 
 func outputPrimeContextFallback(ctx RoleContext) {
@@ -549,6 +581,39 @@ func outputContinuationDirective(hookedBead *beads.Issue, hasMolecule bool) {
 	fmt.Printf("  Hooked: %s — %s\n", style.Bold.Render(hookedBead.ID), hookedBead.Title)
 	if hasMolecule {
 		fmt.Println("  (Has attached molecule — check `bd mol current` for next step)")
+	}
+	fmt.Println()
+}
+
+// outputBriefRoleReminder outputs a compact role summary for voluntary handoffs.
+// Unlike the full role template (~3000 tokens for polecats), this is a brief reminder
+// (~200-300 tokens) since the agent already has role knowledge in compressed memory.
+func outputBriefRoleReminder(ctx RoleContext) {
+	c := cli.Name()
+	fmt.Println()
+	switch ctx.Role {
+	case RoleMayor:
+		fmt.Println("**Role: Mayor** — Global coordinator. Delegate to refineries, not polecats directly.")
+		fmt.Printf("Key: `%s status`, `%s mail inbox`, `%s sling <bead> <rig>`, `bd ready`\n", c, c, c)
+	case RoleDeacon:
+		fmt.Println("**Role: Deacon** — Patrol cycle watchdog. Health checks, rig monitoring.")
+		fmt.Printf("Key: `%s deacon heartbeat`, `%s rig list`, `%s mail inbox`\n", c, c, c)
+	case RoleWitness:
+		fmt.Printf("**Role: Witness** for rig **%s** — Monitor polecats, nudge slow agents, escalate.\n", ctx.Rig)
+		fmt.Printf("Key: `%s witness status`, `%s polecat list`, `%s nudge <target> \"msg\"`\n", c, c, c)
+	case RoleRefinery:
+		fmt.Printf("**Role: Refinery** for rig **%s** — Merge queue gatekeeper, conflict resolution.\n", ctx.Rig)
+		fmt.Printf("Key: `%s mq list %s`, `%s merge next`, `%s mail inbox`\n", c, ctx.Rig, c, c)
+	case RolePolecat:
+		fmt.Printf("**Role: Polecat %s** in rig **%s** — Worker agent. Execute hooked work, run `%s done` when complete.\n",
+			ctx.Polecat, ctx.Rig, c)
+		fmt.Printf("Key: `bd show <bead>`, `bd mol current`, `%s done`, `%s escalate`\n", c, c)
+	case RoleCrew:
+		fmt.Printf("**Role: Crew %s** in rig **%s** — Persistent worker. Long-lived identity, user-managed.\n",
+			ctx.Polecat, ctx.Rig)
+		fmt.Printf("Key: `%s mail inbox`, `bd ready`, `bd show <bead>`, `%s hook`\n", c, c)
+	default:
+		fmt.Printf("**Role: %s**\n", ctx.Role)
 	}
 	fmt.Println()
 }

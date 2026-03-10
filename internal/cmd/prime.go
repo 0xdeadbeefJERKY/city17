@@ -15,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/steveyegge/gastown/internal/beads"
 	"github.com/steveyegge/gastown/internal/cli"
+	"github.com/steveyegge/gastown/internal/config"
 	"github.com/steveyegge/gastown/internal/lock"
 	"github.com/steveyegge/gastown/internal/state"
 	"github.com/steveyegge/gastown/internal/style"
@@ -148,12 +149,39 @@ func runPrime(cmd *cobra.Command, args []string) (retErr error) {
 		return err
 	}
 
-	// Compact/resume: lighter prime that skips verbose role context.
-	// The agent already has role docs in compressed memory — just restore
-	// identity, hook status, and any new mail.
+	// Three-tier context injection based on handoff reason:
+	// 1. Compact/resume: minimal (identity + hook + mail)
+	// 2. Voluntary handoff: medium (brief role + hook + mail + molecule + checkpoint)
+	// 3. Cold start: full (complete role template + all sections)
 	if isCompactResume() {
+		if !primeDryRun {
+			incrementSessionCounter(cwd)
+		}
 		runPrimeCompactResume(ctx, cwd)
 		return nil
+	}
+
+	if isVoluntaryHandoff() {
+		// Check if we should force a full prime (every N handoffs)
+		counter := readSessionCounter(cwd)
+		cfg := loadHandoffConfig(ctx.TownRoot)
+		if counter > 0 && counter%cfg.FullPrimeEveryNV() == 0 {
+			// Force full prime to refresh agent's understanding
+			explain(true, fmt.Sprintf("Full prime forced: %d consecutive handoffs (threshold: %d)", counter, cfg.FullPrimeEveryNV()))
+			if !primeDryRun {
+				resetSessionCounter(cwd)
+			}
+			// Fall through to full prime below
+		} else {
+			if !primeDryRun {
+				incrementSessionCounter(cwd)
+			}
+			runPrimeVoluntaryHandoff(ctx, cwd)
+			return nil
+		}
+	} else if !primeDryRun {
+		// Cold start: reset the session counter
+		resetSessionCounter(cwd)
 	}
 
 	formula, err := outputRoleContext(ctx)
@@ -223,6 +251,63 @@ func runPrimeCompactResume(ctx RoleContext, cwd string) {
 
 	// Startup directive only if no hooked work
 	if hookedBead == nil {
+		outputStartupDirective(ctx)
+	}
+}
+
+// loadHandoffConfig loads the handoff configuration from town settings.
+func loadHandoffConfig(townRoot string) *config.HandoffConfig {
+	if townRoot == "" {
+		return nil
+	}
+	cfg := config.LoadOperationalConfig(townRoot)
+	if cfg == nil {
+		return nil
+	}
+	return cfg.GetHandoffConfig()
+}
+
+// runPrimeVoluntaryHandoff runs a medium-weight prime after a voluntary handoff.
+// The agent has been running and knows their role, but context was cycled voluntarily.
+// This skips the full role template (which the agent already has in compressed memory)
+// but includes more context than the minimal compact/resume path:
+//   - Brief role reminder (not full template)
+//   - Session metadata
+//   - Hook/work status with full autonomous directive
+//   - Molecule context and checkpoint
+//   - Mail injection
+//
+// Estimated savings: ~1,500-2,000 tokens vs full prime per voluntary handoff.
+func runPrimeVoluntaryHandoff(ctx RoleContext, cwd string) {
+	actor := getAgentIdentity(ctx)
+	counter := readSessionCounter(cwd)
+
+	fmt.Printf("\n> **Voluntary handoff**: Session cycled. You are **%s** (%s). [handoff #%d]\n",
+		actor, ctx.Role, counter)
+
+	// Session metadata for seance
+	outputSessionMetadata(ctx)
+
+	// Brief role reminder instead of full template
+	outputBriefRoleReminder(ctx)
+
+	// Handoff content (pinned handoff bead from predecessor)
+	outputHandoffContent(ctx)
+
+	// Check for hooked work — use full autonomous directive (not continuation)
+	// because voluntary handoff is a deliberate cycle, not a compaction
+	hasSlungWork := checkSlungWork(ctx)
+	explain(hasSlungWork, "Voluntary handoff: hooked work found, autonomous mode")
+
+	// Molecule context and checkpoint
+	outputMoleculeContext(ctx)
+	outputCheckpointContext(ctx)
+
+	// External tools (bd prime + mail)
+	runPrimeExternalTools(cwd)
+
+	// Startup directive if no hooked work
+	if !hasSlungWork {
 		outputStartupDirective(ctx)
 	}
 }
@@ -297,6 +382,16 @@ func handlePrimeHookMode(townRoot, cwd string) {
 // causing the agent to re-initialize instead of continuing. (GH#1965)
 func isCompactResume() bool {
 	return primeHookSource == "compact" || primeHookSource == "resume" || primeHandoffReason == "compaction"
+}
+
+// isVoluntaryHandoff returns true if the current prime is running after a voluntary
+// handoff cycle (agent called gt handoff --cycle). Voluntary handoffs get a medium-weight
+// prime that skips the full role template but includes hook state, mail, and molecule context.
+//
+// This is distinct from compaction (minimal) and cold start (full).
+// The handoff marker carries the reason: "context-cycle" for voluntary, "compaction" for compact.
+func isVoluntaryHandoff() bool {
+	return primeHandoffReason == "context-cycle" || primeHandoffReason == "idle"
 }
 
 // warnRoleMismatch outputs a prominent warning if GT_ROLE disagrees with cwd detection.
@@ -442,8 +537,8 @@ func checkSlungWork(ctx RoleContext) bool {
 // findAgentWork looks up hooked or in-progress beads assigned to this agent.
 // Primary: reads hook_bead from the agent bead (same strategy as detectSessionState/gt hook).
 // Fallback: queries by assignee for agents without an agent bead.
-// For polecats and crew, retries up to 3 times with 2-second delays to handle
-// the timing race where hook state hasn't propagated by the time gt prime runs.
+// For polecats and crew, first checks the .hook-ready signal file (written by gt sling)
+// to avoid Dolt propagation delays, then falls back to Dolt with exponential backoff.
 // See: https://github.com/steveyegge/gastown/issues/1438
 // Returns nil if no work is found.
 func findAgentWork(ctx RoleContext) *beads.Issue {
@@ -452,9 +547,17 @@ func findAgentWork(ctx RoleContext) *beads.Issue {
 		return nil
 	}
 
-	// Polecats and crew use a retry loop to handle the timing race where
-	// the hook slot write (SetHookBead) hasn't propagated to the database
-	// by the time gt prime runs on session startup.
+	// P4.1: Check .hook-ready signal file first (filesystem is synchronous,
+	// avoids the Dolt propagation race entirely). Written by gt sling after
+	// hook assignment succeeds.
+	if ctx.Role == RolePolecat || ctx.Role == RoleCrew {
+		if result := findWorkFromHookReadySignal(ctx); result != nil {
+			return result
+		}
+	}
+
+	// Polecats and crew fall back to Dolt with exponential backoff (200ms, 400ms, 800ms)
+	// in case .hook-ready signal was missed. Total worst-case delay: ~1.4s vs previous 4-6s.
 	maxAttempts := 1
 	if ctx.Role == RolePolecat || ctx.Role == RoleCrew {
 		maxAttempts = 3
@@ -462,12 +565,42 @@ func findAgentWork(ctx RoleContext) *beads.Issue {
 
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		if attempt > 1 {
-			time.Sleep(2 * time.Second)
+			backoff := time.Duration(100<<uint(attempt)) * time.Millisecond // 200ms, 400ms, 800ms
+			time.Sleep(backoff)
 		}
 
 		if result := findAgentWorkOnce(ctx, agentID); result != nil {
 			return result
 		}
+	}
+
+	return nil
+}
+
+// findWorkFromHookReadySignal checks for a .hook-ready file in the agent's work directory.
+// This file is written by gt sling after hook assignment and contains the bead ID,
+// providing instant hook detection without Dolt polling.
+func findWorkFromHookReadySignal(ctx RoleContext) *beads.Issue {
+	data, err := os.ReadFile(hookReadyPath(ctx.WorkDir))
+	if err != nil {
+		return nil // No signal file — fall through to Dolt polling
+	}
+
+	beadID := strings.TrimSpace(string(data))
+	if beadID == "" {
+		return nil
+	}
+
+	// Look up the bead directly by ID
+	hookBeadDir := beads.ResolveHookDir(ctx.TownRoot, beadID, ctx.WorkDir)
+	hb := beads.New(hookBeadDir)
+	hookBead, err := hb.Show(beadID)
+	if err != nil || hookBead == nil {
+		return nil // Signal file exists but bead not readable — fall through
+	}
+
+	if hookBead.Status == beads.StatusHooked || hookBead.Status == "in_progress" {
+		return hookBead
 	}
 
 	return nil

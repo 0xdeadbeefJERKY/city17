@@ -25,7 +25,11 @@ func (m *Model) render() string {
 		problemsPanel := m.renderProblemsPanel()
 		sections = append(sections, problemsPanel)
 	} else {
-		// Activity view: three panels
+		// Activity view: three panels + optional efficiency panel
+		if m.showEfficiency {
+			sections = append(sections, m.renderEfficiencyPanel())
+		}
+
 		// Tree panel (top)
 		treePanel := m.renderTreePanel()
 		sections = append(sections, treePanel)
@@ -386,7 +390,13 @@ func (m *Model) renderAgent(icon string, agent *Agent, indent int) string {
 		activity = fmt.Sprintf(" [%s] %s", age, msg)
 	}
 
-	line := prefix + nameStyle.Render(name+statusIndicator) + TimestampStyle.Render(activity)
+	// Cost display
+	costStr := ""
+	if agent.SessionCost > 0 {
+		costStr = " " + AgentIdleStyle.Render(fmt.Sprintf("$%.2f", agent.SessionCost))
+	}
+
+	line := prefix + nameStyle.Render(name+statusIndicator) + costStr + TimestampStyle.Render(activity)
 	return line
 }
 
@@ -474,7 +484,31 @@ func (m *Model) renderEvent(e Event) string {
 		msg = e.Raw
 	}
 
+	// Cost annotation: extract cost from message patterns like ($0.42) or (3 sessions)
+	costAnnotation := extractCostAnnotation(e)
+	if costAnnotation != "" {
+		msg = msg + " " + EfficiencyLabelStyle.Render(costAnnotation)
+	}
+
 	return fmt.Sprintf("%s %s %s%s", ts, styledSymbol, actor, msg)
+}
+
+// extractCostAnnotation returns a cost annotation string for events that have cost data.
+func extractCostAnnotation(e Event) string {
+	if e.CostUSD <= 0 {
+		return ""
+	}
+
+	// Only annotate actionable event types
+	switch e.Type {
+	case "done", "complete", "merged":
+		return fmt.Sprintf("($%.2f)", e.CostUSD)
+	case "fail", "merge_failed":
+		return fmt.Sprintf("($%.2f wasted?)", e.CostUSD)
+	case "handoff":
+		return fmt.Sprintf("($%.2f)", e.CostUSD)
+	}
+	return ""
 }
 
 // renderStatusBar renders the bottom status bar.
@@ -534,9 +568,9 @@ func (m *Model) renderShortHelp() string {
 	}
 	hints := []string{
 		HelpKeyStyle.Render("p") + HelpDescStyle.Render(":problems"),
+		HelpKeyStyle.Render("e") + HelpDescStyle.Render(":efficiency"),
 		HelpKeyStyle.Render("j/k") + HelpDescStyle.Render(":scroll"),
 		HelpKeyStyle.Render("tab") + HelpDescStyle.Render(":switch"),
-		HelpKeyStyle.Render("/") + HelpDescStyle.Render(":search"),
 		HelpKeyStyle.Render("q") + HelpDescStyle.Render(":quit"),
 		HelpKeyStyle.Render("?") + HelpDescStyle.Render(":help"),
 	}

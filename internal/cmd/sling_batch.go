@@ -18,6 +18,10 @@ import (
 	"github.com/steveyegge/gastown/internal/workspace"
 )
 
+// batchWriteQueue is set during batch sling operations to serialize Dolt writes.
+// Individual executeSling calls check this to avoid manifest contention.
+var batchWriteQueue *polecat.DoltWriteQueue
+
 // runBatchSling handles slinging multiple beads to a rig.
 // Each bead gets its own freshly spawned polecat.
 func runBatchSling(beadIDs []string, rigName string, townBeadsDir string) error {
@@ -91,8 +95,13 @@ func runBatchSling(beadIDs []string, rigName string, townBeadsDir string) error 
 		fmt.Printf("  Max concurrent spawns: %d\n", slingMaxConcurrent)
 	}
 
-	// Cook formula once before the loop for efficiency
+	// Create a Dolt write queue for batch spawning to serialize writes
+	// and prevent manifest contention (P4.3: dolt manifest contention mitigation).
 	townRoot := filepath.Dir(townBeadsDir)
+	batchWriteQueue = polecat.NewDoltWriteQueueFromConfig(townRoot)
+	defer func() { batchWriteQueue = nil }()
+
+	// Cook formula once before the loop for efficiency
 	formulaCooked := false
 
 	// Pre-cook formula before the loop (batch optimization: cook once, instantiate many)

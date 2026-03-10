@@ -83,6 +83,8 @@ var (
 	convoyLandForce    bool
 	convoyLandKeep     bool
 	convoyLandDryRun   bool
+	convoyCostsDays    int
+	convoyCostsJSON    bool
 )
 
 const (
@@ -348,6 +350,23 @@ Examples:
 	RunE: runConvoyLand,
 }
 
+var convoyCostsCmd = &cobra.Command{
+	Use:   "costs <convoy-id>",
+	Short: "Show cost breakdown for a convoy",
+	Long: `Show cost attribution for a convoy, broken down by tracked bead.
+
+Displays total cost, number of sessions, and per-bead cost breakdown.
+Costs are attributed via the convoy_id field in cost log entries.
+
+Examples:
+  gt convoy costs hq-cv-abc
+  gt convoy costs 1              # Numeric shortcut
+  gt convoy costs hq-cv-abc --days 30
+  gt convoy costs hq-cv-abc --json`,
+	Args: cobra.ExactArgs(1),
+	RunE: runConvoyCosts,
+}
+
 func init() {
 	// Create flags
 	convoyCreateCmd.Flags().StringVar(&convoyMolecule, "molecule", "", "Associated molecule ID")
@@ -385,6 +404,9 @@ func init() {
 	convoyLandCmd.Flags().BoolVar(&convoyLandKeep, "keep-worktrees", false, "Skip worktree cleanup")
 	convoyLandCmd.Flags().BoolVar(&convoyLandDryRun, "dry-run", false, "Show what would happen without acting")
 
+	convoyCostsCmd.Flags().IntVar(&convoyCostsDays, "days", 30, "Number of days to search for cost entries")
+	convoyCostsCmd.Flags().BoolVar(&convoyCostsJSON, "json", false, "Output as JSON")
+
 	// Add subcommands
 	convoyCmd.AddCommand(convoyCreateCmd)
 	convoyCmd.AddCommand(convoyStatusCmd)
@@ -396,6 +418,7 @@ func init() {
 	convoyCmd.AddCommand(convoyLandCmd)
 	convoyCmd.AddCommand(convoyStageCmd)
 	convoyCmd.AddCommand(convoyLaunchCmd)
+	convoyCmd.AddCommand(convoyCostsCmd)
 
 	rootCmd.AddCommand(convoyCmd)
 }
@@ -1661,6 +1684,10 @@ func runConvoyStatus(cmd *cobra.Command, args []string) error {
 		fmt.Printf("  Merge:     %s\n", merge)
 	}
 	fmt.Printf("  Progress:  %d/%d completed\n", completed, len(tracked))
+	// Show convoy cost if available
+	if convoySpend, err := ConvoyCosts(convoyID, 30); err == nil && convoySpend.TotalCost > 0 {
+		fmt.Printf("  Cost:      $%.2f (%d sessions)\n", convoySpend.TotalCost, convoySpend.Sessions)
+	}
 	fmt.Printf("  Created:   %s\n", convoy.CreatedAt)
 	if convoy.ClosedAt != "" {
 		fmt.Printf("  Closed:    %s\n", convoy.ClosedAt)
@@ -1750,6 +1777,105 @@ func showAllConvoyStatus(townBeads string) error {
 		fmt.Printf("  🚚 %s: %s%s\n", c.ID, c.Title, ownedTag)
 	}
 	fmt.Printf("\nUse 'gt convoy status <id>' for detailed status.\n")
+
+	return nil
+}
+
+func runConvoyCosts(cmd *cobra.Command, args []string) error {
+	convoyID := args[0]
+
+	townBeads, err := getTownBeadsDir()
+	if err != nil {
+		return err
+	}
+
+	// Check if it's a numeric shortcut
+	if n, err := strconv.Atoi(convoyID); err == nil && n > 0 {
+		resolved, err := resolveConvoyNumber(townBeads, n)
+		if err != nil {
+			return err
+		}
+		convoyID = resolved
+	}
+
+	// Get convoy details for display
+	showArgs := []string{"show", convoyID, "--json"}
+	showCmd := exec.Command("bd", showArgs...)
+	showCmd.Dir = townBeads
+	var stdout bytes.Buffer
+	showCmd.Stdout = &stdout
+
+	var convoyTitle, convoyStatus string
+	if err := showCmd.Run(); err == nil {
+		var convoys []struct {
+			Title  string `json:"title"`
+			Status string `json:"status"`
+		}
+		if json.Unmarshal(stdout.Bytes(), &convoys) == nil && len(convoys) > 0 {
+			convoyTitle = convoys[0].Title
+			convoyStatus = convoys[0].Status
+		}
+	}
+
+	// Get tracked issues for the convoy
+	tracked, err := getTrackedIssues(townBeads, convoyID)
+	if err != nil {
+		return fmt.Errorf("getting tracked issues: %w", err)
+	}
+
+	completed := 0
+	for _, t := range tracked {
+		if t.Status == "closed" {
+			completed++
+		}
+	}
+
+	// Get cost data
+	summary, err := ConvoyCosts(convoyID, convoyCostsDays)
+	if err != nil {
+		return fmt.Errorf("calculating convoy costs: %w", err)
+	}
+	summary.Title = convoyTitle
+	summary.Status = convoyStatus
+
+	if convoyCostsJSON {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(summary)
+	}
+
+	// Human-readable output
+	fmt.Printf("%s %s\n", style.Bold.Render("CONVOY:"), fmt.Sprintf("%s — %q", convoyID, convoyTitle))
+	fmt.Printf("%s %s (%d/%d beads closed)\n\n", style.Bold.Render("STATUS:"), formatConvoyStatus(convoyStatus), completed, len(tracked))
+
+	fmt.Printf("%s\n", style.Bold.Render("COST BREAKDOWN:"))
+	fmt.Printf("  %-15s %-15s %8s %8s\n", "BEAD", "AGENT", "SESSIONS", "COST")
+	fmt.Printf("  %s\n", strings.Repeat("─", 50))
+
+	// Build a set of beads that have cost data
+	costedBeads := make(map[string]bool)
+	for _, bc := range summary.ByBead {
+		costedBeads[bc.BeadID] = true
+		fmt.Printf("  %-15s %-15s %8d %7s\n",
+			bc.BeadID, bc.Agent, bc.Sessions, fmt.Sprintf("$%.2f", bc.CostUSD))
+	}
+
+	// Show tracked beads with no cost data
+	for _, t := range tracked {
+		if !costedBeads[t.ID] {
+			statusHint := t.Status
+			if statusHint == "" {
+				statusHint = "unstarted"
+			}
+			fmt.Printf("  %-15s %-15s %8s %8s\n",
+				t.ID, fmt.Sprintf("(%s)", statusHint), "—", "—")
+		}
+	}
+
+	fmt.Printf("  %s\n", strings.Repeat("─", 50))
+	fmt.Printf("  %-15s %16s %8d %7s\n",
+		style.Bold.Render("TOTAL"), "", summary.Sessions, fmt.Sprintf("$%.2f", summary.TotalCost))
+	fmt.Println()
 
 	return nil
 }

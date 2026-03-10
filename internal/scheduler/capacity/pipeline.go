@@ -1,6 +1,11 @@
 package capacity
 
-import "strings"
+import (
+	"encoding/json"
+	"sort"
+	"strings"
+	"time"
+)
 
 // PendingBead represents a bead that is scheduled and ready for dispatch evaluation.
 type PendingBead struct {
@@ -12,6 +17,14 @@ type PendingBead struct {
 	Labels      []string
 	Context     *SlingContextFields // Parsed sling params from context bead
 }
+
+// Priority constants for bead dispatch ordering.
+const (
+	// PriorityCritical beads dispatch before normal beads and outside work hours.
+	PriorityCritical = "critical"
+	// PriorityNormal is the default priority for beads.
+	PriorityNormal = "normal"
+)
 
 // SlingContextFields holds scheduling parameters stored on a sling context bead.
 // JSON-serialized as the context bead's description.
@@ -32,8 +45,32 @@ type SlingContextFields struct {
 	HookRawBead      bool   `json:"hook_raw_bead,omitempty"`
 	Owned            bool   `json:"owned,omitempty"`
 	Mode             string `json:"mode,omitempty"`
+	Priority         string `json:"priority,omitempty"`
 	DispatchFailures int    `json:"dispatch_failures,omitempty"`
 	LastFailure      string `json:"last_failure,omitempty"`
+}
+
+// ParseSlingContextFieldsFromJSON parses sling context fields from a JSON string.
+// Returns nil on parse failure.
+func ParseSlingContextFieldsFromJSON(jsonStr string) *SlingContextFields {
+	var fields SlingContextFields
+	if err := json.Unmarshal([]byte(jsonStr), &fields); err != nil {
+		return nil
+	}
+	return &fields
+}
+
+// GetPriority returns the bead's priority, defaulting to PriorityNormal.
+func (f *SlingContextFields) GetPriority() string {
+	if f == nil || f.Priority == "" {
+		return PriorityNormal
+	}
+	return f.Priority
+}
+
+// IsCritical returns true if this bead has critical priority.
+func (f *SlingContextFields) IsCritical() bool {
+	return f.GetPriority() == PriorityCritical
 }
 
 // LabelSlingContext is the label used to identify sling context beads.
@@ -203,6 +240,75 @@ func splitVars(vars string) []string {
 		if line != "" {
 			result = append(result, line)
 		}
+	}
+	return result
+}
+
+// SortByPriority sorts pending beads so critical-priority beads come first,
+// then by enqueue time (oldest first) within each priority level.
+func SortByPriority(beads []PendingBead) {
+	sort.SliceStable(beads, func(i, j int) bool {
+		pi := PriorityNormal
+		pj := PriorityNormal
+		if beads[i].Context != nil {
+			pi = beads[i].Context.GetPriority()
+		}
+		if beads[j].Context != nil {
+			pj = beads[j].Context.GetPriority()
+		}
+		if pi != pj {
+			// Critical sorts before normal
+			return pi == PriorityCritical
+		}
+		// Same priority: sort by enqueue time (oldest first)
+		if beads[i].Context != nil && beads[j].Context != nil {
+			return beads[i].Context.EnqueuedAt < beads[j].Context.EnqueuedAt
+		}
+		return false
+	})
+}
+
+// FilterWorkHours filters beads based on work hours configuration.
+// When outside work hours, only critical-priority beads pass through
+// (if AllowUrgentOutsideHours is true). All beads pass when within work hours.
+func FilterWorkHours(beads []PendingBead, workHours *WorkHoursConfig, now time.Time) []PendingBead {
+	if workHours == nil || !workHours.Enabled {
+		return beads
+	}
+	if workHours.IsWithinWorkHours(now) {
+		return beads
+	}
+	// Outside work hours — only allow critical if configured
+	if !workHours.AllowUrgentOutsideHoursV() {
+		return nil
+	}
+	var result []PendingBead
+	for _, b := range beads {
+		if b.Context != nil && b.Context.IsCritical() {
+			result = append(result, b)
+		}
+	}
+	return result
+}
+
+// FilterPerRigCapacity filters beads to respect per-rig capacity limits.
+// activePerRig maps rig name → count of active polecats for that rig.
+// maxPerRig is the per-rig limit (0 = no limit).
+func FilterPerRigCapacity(beads []PendingBead, activePerRig map[string]int, maxPerRig int) []PendingBead {
+	if maxPerRig <= 0 {
+		return beads
+	}
+	// Track how many we've "allocated" per rig during this filter pass
+	allocated := make(map[string]int)
+	var result []PendingBead
+	for _, b := range beads {
+		rig := b.TargetRig
+		current := activePerRig[rig] + allocated[rig]
+		if current >= maxPerRig {
+			continue
+		}
+		allocated[rig]++
+		result = append(result, b)
 	}
 	return result
 }

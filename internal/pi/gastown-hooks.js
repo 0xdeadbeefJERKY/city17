@@ -1,5 +1,5 @@
 // Gas Town Pi Extension — Simple Mode (Claude hooks equivalent)
-// Deploys the same lifecycle hooks as Claude's settings-autonomous.json
+// Deploys the same lifecycle hooks as Claude's settings-base.json
 // but using pi's extension API.
 //
 // Events mapped:

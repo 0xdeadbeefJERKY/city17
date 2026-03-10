@@ -1,5 +1,5 @@
 // Gas Town oh-my-pi (omp) hook — lifecycle integration for Gas Town agents.
-// Mirrors the same events as Claude's settings-autonomous.json and pi-mono's gastown-hooks.js.
+// Mirrors the same events as Claude's settings-base.json and pi-mono's gastown-hooks.js.
 // Inspired by ProbabilityEngineer/pi-mono gastown integration:
 // https://github.com/ProbabilityEngineer/pi-mono
 //

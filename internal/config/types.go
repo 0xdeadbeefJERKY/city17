@@ -96,6 +96,83 @@ type TownSettings struct {
 	// These were previously hardcoded as Go constants throughout the codebase.
 	// All values are optional — omitted values use compiled-in defaults.
 	Operational *OperationalConfig `json:"operational,omitempty"`
+
+	// SpendingLimits configures cost guardrails to prevent runaway billing.
+	// When limits are reached, the configured action is taken automatically.
+	SpendingLimits *SpendingLimitsConfig `json:"spending_limits,omitempty"`
+
+	// ModelPricing allows overriding the hardcoded model pricing table.
+	// Keys are model IDs (e.g., "claude-opus-4-5-20251101"), values define per-million-token costs.
+	// Any models not listed here fall back to compiled-in defaults.
+	ModelPricing map[string]*ModelPricingEntry `json:"model_pricing,omitempty"`
+}
+
+// ModelPricingEntry defines per-million-token pricing for a model.
+type ModelPricingEntry struct {
+	// InputPerMillion is the cost per million input tokens.
+	InputPerMillion float64 `json:"input"`
+	// OutputPerMillion is the cost per million output tokens.
+	OutputPerMillion float64 `json:"output"`
+	// CacheReadPerMillion is the cost per million cache-read input tokens.
+	// If 0, defaults to 10% of InputPerMillion (90% discount).
+	CacheReadPerMillion float64 `json:"cache_read,omitempty"`
+	// CacheCreatePerMillion is the cost per million cache-creation input tokens.
+	// If 0, defaults to 125% of InputPerMillion (25% premium).
+	CacheCreatePerMillion float64 `json:"cache_create,omitempty"`
+}
+
+// SpendingLimitsConfig configures hierarchical spending limits with automatic enforcement.
+type SpendingLimitsConfig struct {
+	// DailyLimitUSD is the maximum allowed daily spend across all agents.
+	// 0 means no limit. Default: 0 (disabled).
+	DailyLimitUSD float64 `json:"daily_limit_usd,omitempty"`
+
+	// WeeklyLimitUSD is the maximum allowed weekly spend across all agents.
+	// 0 means no limit. Default: 0 (disabled).
+	WeeklyLimitUSD float64 `json:"weekly_limit_usd,omitempty"`
+
+	// PerRigDailyLimitUSD is the maximum daily spend per individual rig.
+	// 0 means no limit. Default: 0 (disabled).
+	PerRigDailyLimitUSD float64 `json:"per_rig_daily_limit_usd,omitempty"`
+
+	// PerConvoyLimitUSD is the maximum spend per convoy (feature/task).
+	// 0 means no limit. Default: 0 (disabled).
+	PerConvoyLimitUSD float64 `json:"per_convoy_limit_usd,omitempty"`
+
+	// WarningThresholdPct is the percentage of a limit at which a warning is emitted.
+	// Default: 80.
+	WarningThresholdPct int `json:"warning_threshold_pct,omitempty"`
+
+	// ActionOnLimit defines what happens when a spending limit is breached.
+	// Values: "pause_autonomous", "pause_all", "warn_only", "kill_all".
+	// Default: "pause_autonomous".
+	ActionOnLimit string `json:"action_on_limit,omitempty"`
+}
+
+// DefaultSpendingLimitsConfig returns a SpendingLimitsConfig with sensible defaults.
+// All dollar limits default to 0 (disabled) — users must explicitly opt in.
+func DefaultSpendingLimitsConfig() *SpendingLimitsConfig {
+	return &SpendingLimitsConfig{
+		WarningThresholdPct: 80,
+		ActionOnLimit:       "pause_autonomous",
+	}
+}
+
+// RigSpendingLimitsConfig configures per-rig spending limits.
+// These override the town-level per_rig_daily_limit_usd for this specific rig.
+type RigSpendingLimitsConfig struct {
+	// DailyLimitUSD is the maximum daily spend for this specific rig.
+	// 0 means use the town-level per_rig_daily_limit_usd setting.
+	DailyLimitUSD float64 `json:"daily_limit_usd,omitempty"`
+
+	// WarningThresholdPct is the percentage of the limit at which a warning is emitted.
+	// 0 means use the town-level warning_threshold_pct setting.
+	WarningThresholdPct int `json:"warning_threshold_pct,omitempty"`
+
+	// ActionOnLimit defines what happens when this rig's spending limit is breached.
+	// Values: "pause_autonomous", "pause_all", "warn_only", "kill_all".
+	// Empty means use the town-level action_on_limit setting.
+	ActionOnLimit string `json:"action_on_limit,omitempty"`
 }
 
 // NewTownSettings creates a new TownSettings with defaults.
@@ -212,6 +289,18 @@ type OperationalConfig struct {
 
 	// Web configures web API thresholds.
 	Web *WebThresholds `json:"web,omitempty"`
+
+	// PatrolScaling configures activity-proportional patrol frequency scaling.
+	PatrolScaling *PatrolScalingConfig `json:"patrol_scaling,omitempty"`
+
+	// IdleManagement configures automatic suspension and removal of idle polecats.
+	IdleManagement *IdleManagementConfig `json:"idle_management,omitempty"`
+
+	// Handoff configures tiered context injection on session handoff.
+	Handoff *HandoffConfig `json:"handoff,omitempty"`
+
+	// Coalescing configures batch work coalescing (multiple small tasks in one polecat session).
+	Coalescing *CoalescingConfig `json:"coalescing,omitempty"`
 }
 
 // SessionThresholds configures session management timeouts.
@@ -376,6 +465,13 @@ type DoltThresholds struct {
 
 	// SlowQueryThreshold is duration above which a query is flagged slow (default "1s").
 	SlowQueryThreshold string `json:"slow_query_threshold,omitempty"`
+
+	// MaxConcurrentWrites limits parallel Dolt write operations during batch
+	// spawning to avoid manifest contention (default 2).
+	MaxConcurrentWrites *int `json:"max_concurrent_writes,omitempty"`
+
+	// WriteQueueTimeoutSeconds is max time a write can wait in the queue (default 30).
+	WriteQueueTimeoutSeconds *int `json:"write_queue_timeout_seconds,omitempty"`
 }
 
 // MailThresholds configures mail system thresholds.
@@ -403,6 +499,97 @@ type WebThresholds struct {
 
 	// MaxBodyLen is max body length for mail API (default 100000).
 	MaxBodyLen *int `json:"max_body_len,omitempty"`
+}
+
+// PatrolScalingConfig configures activity-proportional patrol frequency scaling.
+// When enabled, patrol agents (deacon, witness, refinery) adjust their interval
+// based on town activity level — running frequently when polecats are active
+// and backing off during idle periods to reduce credit burn.
+type PatrolScalingConfig struct {
+	// Mode controls scaling behavior: "fixed" (use idle interval always),
+	// "adaptive" (scale based on activity). Default: "adaptive".
+	Mode string `json:"mode,omitempty"`
+
+	// IdleIntervalMinutes is the patrol interval when no polecats are active
+	// and no work is queued. Default: 15.
+	IdleIntervalMinutes int `json:"idle_interval_minutes,omitempty"`
+
+	// ActiveIntervalMinutes is the patrol interval when polecats are active.
+	// Default: 1.
+	ActiveIntervalMinutes int `json:"active_interval_minutes,omitempty"`
+
+	// IdleThresholdMinutes is how long with no polecat activity before
+	// switching to idle interval. Default: 30.
+	IdleThresholdMinutes int `json:"idle_threshold_minutes,omitempty"`
+
+	// MaxIntervalMinutes is the absolute maximum patrol interval. Default: 60.
+	MaxIntervalMinutes int `json:"max_interval_minutes,omitempty"`
+
+	// PatrolBudgetUSDPerHour is an optional cost cap for patrol cycles.
+	// When set, the daemon calculates maximum patrol frequency to stay
+	// within this budget. 0 means no budget constraint. Default: 0.
+	PatrolBudgetUSDPerHour float64 `json:"patrol_budget_usd_per_hour,omitempty"`
+}
+
+// IdleManagementConfig configures automatic suspension and removal of idle polecats.
+// Idle polecats keep tmux sessions alive and consume system resources. When nudged,
+// they get re-primed which costs tokens. This config enables automatic cleanup.
+type IdleManagementConfig struct {
+	// AutoSuspendAfter is how long a polecat can be idle before its tmux session
+	// is killed (sandbox/worktree preserved for reuse). Default: "30m".
+	AutoSuspendAfter string `json:"auto_suspend_after,omitempty"`
+
+	// AutoRemoveAfter is how long an idle polecat can exist before its worktree
+	// is removed entirely (only when pool exceeds MaxIdlePool). Default: "4h".
+	AutoRemoveAfter string `json:"auto_remove_after,omitempty"`
+
+	// MaxIdlePool is the maximum number of idle polecats to keep per rig.
+	// When exceeded, the oldest idle polecats beyond this limit are candidates
+	// for removal after AutoRemoveAfter. Default: 4.
+	MaxIdlePool *int `json:"max_idle_pool,omitempty"`
+
+	// PreserveSandbox controls whether suspended polecats keep their worktree.
+	// When true (default), only the tmux session is killed; the worktree remains
+	// for instant reuse. When false, the worktree is also removed on suspend.
+	PreserveSandbox *bool `json:"preserve_sandbox,omitempty"`
+
+	// ExcludeRoles lists roles exempt from idle management.
+	// Default: ["mayor", "crew"].
+	ExcludeRoles []string `json:"exclude_roles,omitempty"`
+}
+
+// HandoffConfig controls tiered context injection on session handoff.
+// Smart Context Handoff distinguishes three tiers:
+//   - Cold start: fresh session with full role template (~3000 tokens for polecats)
+//   - Voluntary handoff: agent called gt handoff --cycle, gets medium re-prime
+//     (brief role reminder, hook state, mail, molecule progress — no full template)
+//   - Compaction: Claude Code triggered PreCompact, gets minimal re-prime
+//     (identity confirmation, hook status, new mail only)
+type HandoffConfig struct {
+	// FullPrimeEveryN forces a full cold-start prime after this many consecutive
+	// voluntary/compact handoffs. 0 means never force (default: 10).
+	FullPrimeEveryN int `json:"full_prime_every_n,omitempty"`
+
+	// VoluntarySkipSections lists sections to skip during voluntary handoff.
+	// Supported: "role_template", "context_file", "command_reference"
+	// Default: ["role_template", "context_file"]
+	VoluntarySkipSections []string `json:"voluntary_skip_sections,omitempty"`
+}
+
+// CoalescingConfig configures batch work coalescing — grouping multiple small tasks
+// into a single polecat session to avoid per-task session setup overhead.
+type CoalescingConfig struct {
+	// Enabled controls whether --coalesce flag is honored (default: true).
+	Enabled *bool `json:"enabled,omitempty"`
+
+	// MaxTasksPerSession is the maximum number of tasks to coalesce into one session (default: 5).
+	MaxTasksPerSession *int `json:"max_tasks_per_session,omitempty"`
+
+	// EligibleSizes lists task sizes eligible for coalescing (default: ["small"]).
+	EligibleSizes []string `json:"eligible_sizes,omitempty"`
+
+	// CooldownBetweenTasks is the delay between finishing one task and starting the next (default: "10s").
+	CooldownBetweenTasks string `json:"cooldown_between_tasks,omitempty"`
 }
 
 // DefaultOperationalConfig returns an OperationalConfig with all defaults.
@@ -595,6 +782,30 @@ type RigSettings struct {
 	// Takes precedence over RoleAgents["crew"] but is overridden by explicit --agent flags.
 	// Example: {"denali": "codex", "glacier": "gemini"}
 	WorkerAgents map[string]string `json:"worker_agents,omitempty"`
+
+	// CostTier is a per-rig cost tier override.
+	// Values: "standard", "economy", "budget".
+	// Overrides the town-level cost_tier for this rig.
+	// Empty means use the town-level cost_tier setting.
+	CostTier string `json:"cost_tier,omitempty"`
+
+	// MaxPolecats is the per-rig max concurrent polecats.
+	// Overrides town-level scheduler.max_polecats for this rig.
+	// nil means use the town-level setting.
+	MaxPolecats *int `json:"max_polecats,omitempty"`
+
+	// SpendingLimits configures per-rig spending limits.
+	// Overrides town-level per_rig_daily_limit_usd with a rig-specific value.
+	SpendingLimits *RigSpendingLimitsConfig `json:"spending_limits,omitempty"`
+
+	// Operational configures per-rig operational threshold overrides.
+	// Deep-merged over town-level operational config.
+	Operational *OperationalConfig `json:"operational,omitempty"`
+
+	// QualityGates configures per-rig quality gate commands organized by stage.
+	// Provides first-class gate configuration for pre_commit, pre_merge, and post_merge stages.
+	// When configured, pre_merge gates replace the legacy merge_queue.test_command for the refinery.
+	QualityGates *QualityGatesConfig `json:"quality_gates,omitempty"`
 }
 
 // CrewConfig represents crew workspace settings for a rig.
@@ -1201,6 +1412,75 @@ func DefaultMergeQueueConfig() *MergeQueueConfig {
 		MaxConcurrent:                    1,
 		StaleClaimTimeout:               "30m",
 	}
+}
+
+// QualityGatesConfig represents configurable quality gate definitions for a rig.
+// Gates are organized by stage: pre_commit (before commit), pre_merge (before merge),
+// and post_merge (after merge). This provides first-class quality gate configuration
+// that replaces the legacy merge_queue.test_command approach.
+type QualityGatesConfig struct {
+	// PreCommit is a list of commands to run before committing.
+	// Used by polecats during the self-review step.
+	PreCommit []string `json:"pre_commit,omitempty"`
+
+	// PreMerge is a list of commands to run before merging.
+	// Used by the refinery as quality gates.
+	PreMerge []string `json:"pre_merge,omitempty"`
+
+	// PostMerge is a list of commands to run after merging.
+	// Used by the refinery for post-merge validation (e.g., e2e tests).
+	PostMerge []string `json:"post_merge,omitempty"`
+
+	// TimeoutSeconds is the default timeout for each gate command.
+	// Zero means no timeout. Can be overridden per-gate using the extended syntax.
+	TimeoutSeconds int `json:"timeout_seconds,omitempty"`
+
+	// RetryOnFlaky controls whether to retry failed gate commands.
+	RetryOnFlaky *bool `json:"retry_on_flaky,omitempty"`
+
+	// FlakyRetryCount is the number of retries for flaky gate failures.
+	// Only used when RetryOnFlaky is true. Defaults to 1.
+	FlakyRetryCount int `json:"flaky_retry_count,omitempty"`
+
+	// Parallel controls whether gates within a stage run concurrently.
+	// Defaults to true for pre_merge, false for pre_commit.
+	Parallel *bool `json:"parallel,omitempty"`
+}
+
+// IsRetryOnFlaky returns whether flaky retries are enabled.
+// Nil-safe, defaults to false.
+func (c *QualityGatesConfig) IsRetryOnFlaky() bool {
+	if c == nil || c.RetryOnFlaky == nil {
+		return false
+	}
+	return *c.RetryOnFlaky
+}
+
+// IsParallel returns whether gates run in parallel.
+// Nil-safe, defaults to true.
+func (c *QualityGatesConfig) IsParallel() bool {
+	if c == nil || c.Parallel == nil {
+		return true
+	}
+	return *c.Parallel
+}
+
+// GetFlakyRetryCount returns the flaky retry count.
+// Nil-safe, defaults to 1.
+func (c *QualityGatesConfig) GetFlakyRetryCount() int {
+	if c == nil || c.FlakyRetryCount <= 0 {
+		return 1
+	}
+	return c.FlakyRetryCount
+}
+
+// GetTimeoutSeconds returns the default timeout for gate commands.
+// Nil-safe, defaults to 300 (5 minutes).
+func (c *QualityGatesConfig) GetTimeoutSeconds() int {
+	if c == nil || c.TimeoutSeconds <= 0 {
+		return 300
+	}
+	return c.TimeoutSeconds
 }
 
 // NamepoolConfig represents namepool settings for themed polecat names.

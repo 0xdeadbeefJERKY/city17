@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/steveyegge/gastown/internal/beads"
+	"github.com/steveyegge/gastown/internal/config"
 	"github.com/steveyegge/gastown/internal/crew"
 	"github.com/steveyegge/gastown/internal/events"
 	"github.com/steveyegge/gastown/internal/git"
@@ -360,7 +361,47 @@ func (e *Engineer) LoadConfig() error {
 		e.config.GatesParallel = *mqRaw.GatesParallel
 	}
 
+	// If no explicit gates in merge_queue, check quality_gates from rig settings.
+	// quality_gates.pre_merge commands become refinery gates, bridging the
+	// first-class quality gates config with the existing gate execution system.
+	if len(e.config.Gates) == 0 {
+		e.loadQualityGatesFromSettings()
+	}
+
 	return nil
+}
+
+// loadQualityGatesFromSettings loads quality_gates from the rig's settings/config.json
+// and populates the engineer's gate config from pre_merge commands.
+func (e *Engineer) loadQualityGatesFromSettings() {
+	settingsPath := config.RigSettingsPath(e.rig.Path)
+	settings, err := config.LoadRigSettings(settingsPath)
+	if err != nil || settings == nil || settings.QualityGates == nil {
+		return
+	}
+
+	qg := settings.QualityGates
+	if len(qg.PreMerge) == 0 {
+		return
+	}
+
+	timeout := time.Duration(qg.GetTimeoutSeconds()) * time.Second
+	e.config.Gates = make(map[string]*GateConfig, len(qg.PreMerge))
+
+	for i, cmd := range qg.PreMerge {
+		name := fmt.Sprintf("gate-%d", i+1)
+		e.config.Gates[name] = &GateConfig{
+			Cmd:     cmd,
+			Timeout: timeout,
+		}
+	}
+
+	e.config.GatesParallel = qg.IsParallel()
+
+	// Apply retry settings if configured
+	if qg.IsRetryOnFlaky() {
+		e.config.RetryFlakyTests = qg.GetFlakyRetryCount()
+	}
 }
 
 // gateConfigRaw is the JSON-friendly representation of a gate config

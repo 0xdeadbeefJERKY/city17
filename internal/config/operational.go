@@ -74,10 +74,12 @@ const (
 
 // Dolt defaults.
 const (
-	DefaultDoltHealthCheckInterval = 30 * time.Second
-	DefaultDoltCmdTimeout          = 15 * time.Second
-	DefaultDoltMaxConnections      = 1000
-	DefaultDoltSlowQueryThreshold  = 1 * time.Second
+	DefaultDoltHealthCheckInterval    = 30 * time.Second
+	DefaultDoltCmdTimeout             = 15 * time.Second
+	DefaultDoltMaxConnections         = 1000
+	DefaultDoltSlowQueryThreshold     = 1 * time.Second
+	DefaultDoltMaxConcurrentWrites    = 2
+	DefaultDoltWriteQueueTimeout      = 30 * time.Second
 )
 
 // Mail defaults.
@@ -95,6 +97,35 @@ const (
 	DefaultWebMaxBodyLen        = 100_000
 )
 
+// Patrol scaling defaults.
+const (
+	DefaultPatrolScalingMode           = "adaptive"
+	DefaultPatrolIdleIntervalMinutes   = 15
+	DefaultPatrolActiveIntervalMinutes = 1
+	DefaultPatrolIdleThresholdMinutes  = 30
+	DefaultPatrolMaxIntervalMinutes    = 60
+)
+
+// Idle management defaults.
+const (
+	DefaultIdleAutoSuspendAfter = 30 * time.Minute
+	DefaultIdleAutoRemoveAfter  = 4 * time.Hour
+	DefaultIdleMaxIdlePool      = 4
+	DefaultIdlePreserveSandbox  = true
+)
+
+// Handoff defaults.
+const (
+	DefaultHandoffFullPrimeEveryN = 10
+)
+
+// Coalescing defaults.
+const (
+	DefaultCoalescingEnabled            = true
+	DefaultCoalescingMaxTasksPerSession = 5
+	DefaultCoalescingCooldownBetween    = 10 * time.Second
+)
+
 // LoadOperationalConfig loads operational config from a town root.
 // Returns a valid (possibly empty) config — never nil, never errors.
 // Callers can use accessor methods that return defaults for nil sub-configs.
@@ -105,6 +136,16 @@ func LoadOperationalConfig(townRoot string) *OperationalConfig {
 		return &OperationalConfig{}
 	}
 	return ts.Operational
+}
+
+// LoadOperationalConfigForRig loads operational config with rig-level overrides applied.
+// Returns a valid (possibly empty) config — never nil.
+func LoadOperationalConfigForRig(townRoot, rigPath string) *OperationalConfig {
+	merged := MergeSettingsForRig(townRoot, rigPath)
+	if merged == nil || merged.Operational == nil {
+		return &OperationalConfig{}
+	}
+	return merged.Operational
 }
 
 // --- Accessor methods ---
@@ -545,6 +586,22 @@ func (dt *DoltThresholds) SlowQueryThresholdD() time.Duration {
 	return DefaultDoltSlowQueryThreshold
 }
 
+// MaxConcurrentWritesV returns the configured or default max concurrent writes.
+func (dt *DoltThresholds) MaxConcurrentWritesV() int {
+	if dt != nil && dt.MaxConcurrentWrites != nil {
+		return *dt.MaxConcurrentWrites
+	}
+	return DefaultDoltMaxConcurrentWrites
+}
+
+// WriteQueueTimeoutD returns the configured or default write queue timeout.
+func (dt *DoltThresholds) WriteQueueTimeoutD() time.Duration {
+	if dt != nil && dt.WriteQueueTimeoutSeconds != nil {
+		return time.Duration(*dt.WriteQueueTimeoutSeconds) * time.Second
+	}
+	return DefaultDoltWriteQueueTimeout
+}
+
 // --- Mail accessors ---
 
 // GetMailConfig returns the mail thresholds, never nil.
@@ -619,4 +676,195 @@ func (w *WebThresholds) MaxBodyLenV() int {
 		return *w.MaxBodyLen
 	}
 	return DefaultWebMaxBodyLen
+}
+
+// --- Patrol Scaling accessors ---
+
+// GetPatrolScalingConfig returns the patrol scaling config, never nil.
+func (c *OperationalConfig) GetPatrolScalingConfig() *PatrolScalingConfig {
+	if c != nil && c.PatrolScaling != nil {
+		return c.PatrolScaling
+	}
+	return &PatrolScalingConfig{}
+}
+
+// ModeV returns the configured or default patrol scaling mode.
+func (p *PatrolScalingConfig) ModeV() string {
+	if p != nil && p.Mode != "" {
+		return p.Mode
+	}
+	return DefaultPatrolScalingMode
+}
+
+// IdleIntervalD returns the configured or default idle patrol interval as a duration.
+func (p *PatrolScalingConfig) IdleIntervalD() time.Duration {
+	if p != nil && p.IdleIntervalMinutes > 0 {
+		return time.Duration(p.IdleIntervalMinutes) * time.Minute
+	}
+	return time.Duration(DefaultPatrolIdleIntervalMinutes) * time.Minute
+}
+
+// ActiveIntervalD returns the configured or default active patrol interval as a duration.
+func (p *PatrolScalingConfig) ActiveIntervalD() time.Duration {
+	if p != nil && p.ActiveIntervalMinutes > 0 {
+		return time.Duration(p.ActiveIntervalMinutes) * time.Minute
+	}
+	return time.Duration(DefaultPatrolActiveIntervalMinutes) * time.Minute
+}
+
+// IdleThresholdD returns the configured or default idle threshold as a duration.
+func (p *PatrolScalingConfig) IdleThresholdD() time.Duration {
+	if p != nil && p.IdleThresholdMinutes > 0 {
+		return time.Duration(p.IdleThresholdMinutes) * time.Minute
+	}
+	return time.Duration(DefaultPatrolIdleThresholdMinutes) * time.Minute
+}
+
+// MaxIntervalD returns the configured or default max patrol interval as a duration.
+func (p *PatrolScalingConfig) MaxIntervalD() time.Duration {
+	if p != nil && p.MaxIntervalMinutes > 0 {
+		return time.Duration(p.MaxIntervalMinutes) * time.Minute
+	}
+	return time.Duration(DefaultPatrolMaxIntervalMinutes) * time.Minute
+}
+
+// PatrolBudgetV returns the configured patrol budget per hour, or 0 (no limit).
+func (p *PatrolScalingConfig) PatrolBudgetV() float64 {
+	if p != nil {
+		return p.PatrolBudgetUSDPerHour
+	}
+	return 0
+}
+
+// IsAdaptive returns true if patrol scaling mode is "adaptive".
+func (p *PatrolScalingConfig) IsAdaptive() bool {
+	return p.ModeV() == "adaptive"
+}
+
+// --- Idle Management accessors ---
+
+// GetIdleManagementConfig returns the idle management config, never nil.
+func (c *OperationalConfig) GetIdleManagementConfig() *IdleManagementConfig {
+	if c != nil && c.IdleManagement != nil {
+		return c.IdleManagement
+	}
+	return &IdleManagementConfig{}
+}
+
+// AutoSuspendAfterD returns the configured or default auto-suspend timeout.
+func (i *IdleManagementConfig) AutoSuspendAfterD() time.Duration {
+	if i != nil {
+		return ParseDurationOrDefault(i.AutoSuspendAfter, DefaultIdleAutoSuspendAfter)
+	}
+	return DefaultIdleAutoSuspendAfter
+}
+
+// AutoRemoveAfterD returns the configured or default auto-remove timeout.
+func (i *IdleManagementConfig) AutoRemoveAfterD() time.Duration {
+	if i != nil {
+		return ParseDurationOrDefault(i.AutoRemoveAfter, DefaultIdleAutoRemoveAfter)
+	}
+	return DefaultIdleAutoRemoveAfter
+}
+
+// MaxIdlePoolV returns the configured or default max idle pool size.
+func (i *IdleManagementConfig) MaxIdlePoolV() int {
+	if i != nil && i.MaxIdlePool != nil {
+		return *i.MaxIdlePool
+	}
+	return DefaultIdleMaxIdlePool
+}
+
+// PreserveSandboxV returns the configured or default preserve sandbox setting.
+func (i *IdleManagementConfig) PreserveSandboxV() bool {
+	if i != nil && i.PreserveSandbox != nil {
+		return *i.PreserveSandbox
+	}
+	return DefaultIdlePreserveSandbox
+}
+
+// ExcludeRolesV returns the configured or default excluded roles.
+func (i *IdleManagementConfig) ExcludeRolesV() []string {
+	if i != nil && len(i.ExcludeRoles) > 0 {
+		return i.ExcludeRoles
+	}
+	return []string{"mayor", "crew"}
+}
+
+// --- Handoff accessors ---
+
+// GetHandoffConfig returns the handoff config, or nil if not set.
+func (o *OperationalConfig) GetHandoffConfig() *HandoffConfig {
+	if o == nil {
+		return nil
+	}
+	return o.Handoff
+}
+
+// FullPrimeEveryNV returns the full prime interval, defaulting to DefaultHandoffFullPrimeEveryN.
+func (h *HandoffConfig) FullPrimeEveryNV() int {
+	if h == nil || h.FullPrimeEveryN <= 0 {
+		return DefaultHandoffFullPrimeEveryN
+	}
+	return h.FullPrimeEveryN
+}
+
+// VoluntarySkipSectionsV returns the sections to skip, with defaults.
+func (h *HandoffConfig) VoluntarySkipSectionsV() []string {
+	if h == nil || len(h.VoluntarySkipSections) == 0 {
+		return []string{"role_template", "context_file"}
+	}
+	return h.VoluntarySkipSections
+}
+
+// ShouldSkipSection returns true if the given section should be skipped during voluntary handoff.
+func (h *HandoffConfig) ShouldSkipSection(section string) bool {
+	for _, s := range h.VoluntarySkipSectionsV() {
+		if s == section {
+			return true
+		}
+	}
+	return false
+}
+
+// --- Coalescing accessors ---
+
+// GetCoalescingConfig returns the coalescing config, never nil.
+func (c *OperationalConfig) GetCoalescingConfig() *CoalescingConfig {
+	if c != nil && c.Coalescing != nil {
+		return c.Coalescing
+	}
+	return &CoalescingConfig{}
+}
+
+// EnabledV returns whether coalescing is enabled.
+func (cc *CoalescingConfig) EnabledV() bool {
+	if cc != nil && cc.Enabled != nil {
+		return *cc.Enabled
+	}
+	return DefaultCoalescingEnabled
+}
+
+// MaxTasksPerSessionV returns the configured or default max tasks per session.
+func (cc *CoalescingConfig) MaxTasksPerSessionV() int {
+	if cc != nil && cc.MaxTasksPerSession != nil {
+		return *cc.MaxTasksPerSession
+	}
+	return DefaultCoalescingMaxTasksPerSession
+}
+
+// EligibleSizesV returns the configured or default eligible sizes.
+func (cc *CoalescingConfig) EligibleSizesV() []string {
+	if cc != nil && len(cc.EligibleSizes) > 0 {
+		return cc.EligibleSizes
+	}
+	return []string{"small"}
+}
+
+// CooldownBetweenTasksD returns the configured or default cooldown between coalesced tasks.
+func (cc *CoalescingConfig) CooldownBetweenTasksD() time.Duration {
+	if cc != nil {
+		return ParseDurationOrDefault(cc.CooldownBetweenTasks, DefaultCoalescingCooldownBetween)
+	}
+	return DefaultCoalescingCooldownBetween
 }

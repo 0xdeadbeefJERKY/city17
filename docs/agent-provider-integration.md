@@ -244,7 +244,7 @@ or Gemini CLI), Gas Town can install hooks automatically.
 | `PreToolUse` | Before tool execution | `gt tap guard pr-workflow` (guards PR creation) |
 | `Stop` | Session ends | `gt costs record` |
 
-Reference template: `internal/claude/config/settings-autonomous.json`
+Reference template: `internal/claude/config/settings-base.json` (autonomous roles get mail injection appended to SessionStart at install time)
 
 ```json
 {
@@ -572,7 +572,7 @@ these values — set them in your JSON preset instead.
 
 ### Forking hook templates
 
-Copying and modifying Claude's `settings-autonomous.json` for your agent
+Copying and modifying Claude's `settings-base.json` for your agent
 creates a maintenance burden. The hook commands (`gt prime`, `gt mail check`)
 are agent-agnostic. Adapt them to your agent's hook format, but don't change
 the underlying commands.

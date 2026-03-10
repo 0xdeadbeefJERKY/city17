@@ -85,6 +85,11 @@ func SpawnPolecatForSling(rigName string, opts SlingSpawnOptions) (*SpawnedPolec
 	t := tmux.NewTmux()
 	polecatMgr := polecat.NewManager(r, polecatGit, t)
 
+	// Inject batch write queue if active (P4.3: dolt manifest contention mitigation)
+	if batchWriteQueue != nil {
+		polecatMgr.SetWriteQueue(batchWriteQueue)
+	}
+
 	// Pre-spawn Dolt health check (gt-94llt7): verify Dolt is reachable before
 	// allocating a polecat. Prevents orphaned polecats when Dolt is down.
 	if err := polecatMgr.CheckDoltHealth(); err != nil {
@@ -358,6 +363,17 @@ func SpawnPolecatForSling(rigName string, opts SlingSpawnOptions) (*SpawnedPolec
 func (s *SpawnedPolecatInfo) StartSession() (string, error) {
 	if s.SessionStarted() {
 		return s.Pane, nil
+	}
+
+	// Check global spending limits before spawning a new polecat session.
+	// This prevents new work from starting when daily/weekly limits are exceeded.
+	if exceeded, action, _ := CheckSpendingLimits(); exceeded {
+		return "", fmt.Errorf("spending limit exceeded (action: %s) — not spawning new polecat session", action)
+	}
+
+	// Check per-rig spending limits for this specific rig.
+	if exceeded, action, _ := CheckRigSpendingLimits(s.RigName); exceeded {
+		return "", fmt.Errorf("per-rig spending limit exceeded for %s (action: %s) — not spawning new polecat session", s.RigName, action)
 	}
 
 	townRoot, err := workspace.FindFromCwdOrError()

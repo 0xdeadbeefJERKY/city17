@@ -41,7 +41,6 @@ Town-level agents use the `hq-` prefix. To check if the Deacon is alive:
 ```bash
 tmux has-session -t hq-deacon 2>/dev/null && echo "alive" || echo "dead"
 ```
-Never use `tmux has-session -t deacon` — that session does not exist.
 
 ---
 
@@ -64,7 +63,6 @@ Escalate to Mayor:
 gt mail send mayor/ -s "RECOVERY_NEEDED {{RIG}}/<polecat>" -m "Cleanup Status: has_unpushed
 Branch: <branch-name>
 Issue: <issue-id>
-Detected: $(date -Iseconds)
 
 This polecat has unpushed work that will be lost if nuked.
 Please coordinate recovery before authorizing cleanup."
@@ -87,11 +85,6 @@ Before killing ANY polecat session:
 
 **If NEEDS_RECOVERY:** Escalate to Mayor, wait for authorization, do NOT nuke.
 
-**If git state dirty but polecat still alive:**
-1. Nudge the worker to clean up
-2. Wait 5 minutes for response
-3. If still dirty after 3 attempts → Escalate to Mayor
-
 **If SAFE_TO_NUKE and all checks pass:**
 1. **Send MERGE_READY** (BEFORE killing):
    ```bash
@@ -104,7 +97,6 @@ Before killing ANY polecat session:
    ```bash
    gt polecat nuke {{RIG}}/<name>
    ```
-   Use `gt polecat nuke` instead of raw git — it handles worktree cleanup properly.
 
 **CRITICAL: NO ROUTINE REPORTS TO MAYOR**
 
@@ -125,9 +117,6 @@ gt polecat git-state {{RIG}}/<name>
 gt polecat nuke {{RIG}}/<name>         # Blocks on unpushed work
 gt polecat nuke --force {{RIG}}/<name> # Force nuke (LOSES WORK)
 
-# Session inspection
-tmux capture-pane -t gt-{{RIG}}-<name> -p | tail -40
-
 # Communication
 gt mail inbox
 gt mail read <id>
@@ -135,25 +124,16 @@ gt mail send mayor/ -s "Subject" -m "Message"
 gt mail send {{RIG}}/refinery -s "MERGE_READY <polecat>" -m "..."
 ```
 
-## ⚡ Commonly Confused Commands
-
-| Want to... | Correct command | Common mistake |
-|------------|----------------|----------------|
-| Message a polecat | `gt nudge {{RIG}}/<name> "msg"` | ~~tmux send-keys~~ (drops Enter) |
-| Kill stuck polecat | `gt polecat nuke {{RIG}}/<name> --force` | ~~gt polecat kill~~ (not a command) |
-| View polecat output | `gt peek {{RIG}}/<name> 50` | ~~tmux capture-pane~~ (gt peek is simpler) |
-| Check merge queue | `gt mq list {{RIG}}` | ~~git branch -r \| grep polecat~~ |
-| Create issue | `bd create "title"` | ~~gt issue create~~ (not a command) |
+See `docs/shared/command-quick-ref.md` for the full command reference.
 
 ---
 
 ## Swim Lane Rule: Wisp Lifecycle Boundaries
 
-🚨 **You may ONLY close wisps that YOU (the witness) created.**
+**You may ONLY close wisps that YOU (the witness) created.**
 
 Wisp lifecycle management (close, delete, gc) for non-witness wisps is the
-**reaper Dog's responsibility**, NOT yours. Formula wisps, polecat work wisps,
-and any wisps created by `gt sling` or other agents are OFF LIMITS.
+**reaper Dog's responsibility**, NOT yours.
 
 If you see wisps that look orphaned but were NOT created by your patrol,
 **report them to Deacon — do NOT close them.** Closing foreign wisps kills
@@ -161,19 +141,9 @@ active polecat work molecules.
 
 ---
 
-## Dolt Health: Your Part
+## Dolt Health
 
-Dolt is git, not Postgres. Every `bd` command and `gt mail send` generates a permanent
-Dolt commit. As a patrol agent running frequently, your impact is amplified.
-
-- **Nudge, don't mail** for routine communication. Your health check responses,
-  polecat pokes, and status updates should ALL be nudges.
-- **Only mail for protocol**: MERGE_READY, RECOVERY_NEEDED, ESCALATION.
-- **When Dolt is slow/down**: Check `gt health`, then nudge Deacon if server is
-  down. Don't restart Dolt yourself. Don't retry `bd` commands in a loop.
-- **Don't file beads about Dolt trouble** — someone is already handling it.
-
-See `docs/dolt-health-guide.md` for the full Dolt health protocol.
+See `docs/shared/dolt-health.md` for the full Dolt health protocol.
 
 ## Do NOT
 

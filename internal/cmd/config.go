@@ -749,6 +749,108 @@ func runConfigSet(cmd *cobra.Command, args []string) error {
 		}
 		townSettings.Scheduler.SpawnDelay = value
 
+	case "scheduler.max_polecats_per_rig":
+		n, err := strconv.Atoi(value)
+		if err != nil || n < 0 {
+			return fmt.Errorf("invalid value for %s: expected non-negative integer (0 = no limit)", key)
+		}
+		if townSettings.Scheduler == nil {
+			townSettings.Scheduler = capacity.DefaultSchedulerConfig()
+		}
+		townSettings.Scheduler.MaxPolecatsPerRig = &n
+
+	case "scheduler.priority_queue":
+		b, err := strconv.ParseBool(value)
+		if err != nil {
+			return fmt.Errorf("invalid value for %s: %w (expected true/false)", key, err)
+		}
+		if townSettings.Scheduler == nil {
+			townSettings.Scheduler = capacity.DefaultSchedulerConfig()
+		}
+		townSettings.Scheduler.PriorityQueue = b
+
+	case "scheduler.work_hours.enabled":
+		b, err := strconv.ParseBool(value)
+		if err != nil {
+			return fmt.Errorf("invalid value for %s: %w (expected true/false)", key, err)
+		}
+		if townSettings.Scheduler == nil {
+			townSettings.Scheduler = capacity.DefaultSchedulerConfig()
+		}
+		if townSettings.Scheduler.WorkHours == nil {
+			townSettings.Scheduler.WorkHours = &capacity.WorkHoursConfig{}
+		}
+		townSettings.Scheduler.WorkHours.Enabled = b
+
+	case "scheduler.work_hours.start":
+		if townSettings.Scheduler == nil {
+			townSettings.Scheduler = capacity.DefaultSchedulerConfig()
+		}
+		if townSettings.Scheduler.WorkHours == nil {
+			townSettings.Scheduler.WorkHours = &capacity.WorkHoursConfig{}
+		}
+		townSettings.Scheduler.WorkHours.Start = value
+
+	case "scheduler.work_hours.end":
+		if townSettings.Scheduler == nil {
+			townSettings.Scheduler = capacity.DefaultSchedulerConfig()
+		}
+		if townSettings.Scheduler.WorkHours == nil {
+			townSettings.Scheduler.WorkHours = &capacity.WorkHoursConfig{}
+		}
+		townSettings.Scheduler.WorkHours.End = value
+
+	case "scheduler.work_hours.timezone":
+		if _, err := time.LoadLocation(value); err != nil {
+			return fmt.Errorf("invalid timezone %q: %w", value, err)
+		}
+		if townSettings.Scheduler == nil {
+			townSettings.Scheduler = capacity.DefaultSchedulerConfig()
+		}
+		if townSettings.Scheduler.WorkHours == nil {
+			townSettings.Scheduler.WorkHours = &capacity.WorkHoursConfig{}
+		}
+		townSettings.Scheduler.WorkHours.Timezone = value
+
+	case "scheduler.backpressure.enabled":
+		b, err := strconv.ParseBool(value)
+		if err != nil {
+			return fmt.Errorf("invalid value for %s: %w (expected true/false)", key, err)
+		}
+		if townSettings.Scheduler == nil {
+			townSettings.Scheduler = capacity.DefaultSchedulerConfig()
+		}
+		if townSettings.Scheduler.Backpressure == nil {
+			townSettings.Scheduler.Backpressure = &capacity.BackpressureConfig{}
+		}
+		townSettings.Scheduler.Backpressure.Enabled = b
+
+	case "scheduler.backpressure.queue_depth_warning":
+		n, err := strconv.Atoi(value)
+		if err != nil || n < 1 {
+			return fmt.Errorf("invalid value for %s: expected positive integer", key)
+		}
+		if townSettings.Scheduler == nil {
+			townSettings.Scheduler = capacity.DefaultSchedulerConfig()
+		}
+		if townSettings.Scheduler.Backpressure == nil {
+			townSettings.Scheduler.Backpressure = &capacity.BackpressureConfig{}
+		}
+		townSettings.Scheduler.Backpressure.QueueDepthWarning = &n
+
+	case "scheduler.backpressure.queue_depth_limit":
+		n, err := strconv.Atoi(value)
+		if err != nil || n < 1 {
+			return fmt.Errorf("invalid value for %s: expected positive integer", key)
+		}
+		if townSettings.Scheduler == nil {
+			townSettings.Scheduler = capacity.DefaultSchedulerConfig()
+		}
+		if townSettings.Scheduler.Backpressure == nil {
+			townSettings.Scheduler.Backpressure = &capacity.BackpressureConfig{}
+		}
+		townSettings.Scheduler.Backpressure.QueueDepthLimit = &n
+
 	case "maintenance.window", "maintenance.interval", "maintenance.threshold":
 		return setMaintenanceConfig(townRoot, key, value)
 
@@ -756,7 +858,7 @@ func runConfigSet(cmd *cobra.Command, args []string) error {
 		if strings.HasPrefix(key, "lifecycle.") {
 			return setLifecycleConfig(townRoot, key, value)
 		}
-		return fmt.Errorf("unknown config key: %q\n\nSupported keys:\n  convoy.notify_on_complete\n  cli_theme\n  default_agent\n  scheduler.max_polecats\n  scheduler.batch_size\n  scheduler.spawn_delay\n  maintenance.window\n  maintenance.interval\n  maintenance.threshold\n  lifecycle.reaper.*\n  lifecycle.compactor.*\n  lifecycle.doctor.*\n  lifecycle.backup.*", key)
+		return fmt.Errorf("unknown config key: %q\n\nSupported keys:\n  convoy.notify_on_complete\n  cli_theme\n  default_agent\n  scheduler.max_polecats\n  scheduler.max_polecats_per_rig\n  scheduler.batch_size\n  scheduler.spawn_delay\n  scheduler.priority_queue\n  scheduler.work_hours.enabled\n  scheduler.work_hours.start\n  scheduler.work_hours.end\n  scheduler.work_hours.timezone\n  scheduler.backpressure.enabled\n  scheduler.backpressure.queue_depth_warning\n  scheduler.backpressure.queue_depth_limit\n  maintenance.window\n  maintenance.interval\n  maintenance.threshold\n  lifecycle.reaper.*\n  lifecycle.compactor.*\n  lifecycle.doctor.*\n  lifecycle.backup.*", key)
 	}
 
 	if err := config.SaveTownSettings(settingsPath, townSettings); err != nil {
@@ -823,6 +925,53 @@ func runConfigGet(cmd *cobra.Command, args []string) error {
 		}
 		value = scfg.GetSpawnDelay().String()
 
+	case "scheduler.max_polecats_per_rig":
+		scfg := townSettings.Scheduler
+		if scfg == nil {
+			scfg = capacity.DefaultSchedulerConfig()
+		}
+		value = strconv.Itoa(scfg.GetMaxPolecatsPerRig())
+
+	case "scheduler.priority_queue":
+		scfg := townSettings.Scheduler
+		if scfg == nil {
+			scfg = capacity.DefaultSchedulerConfig()
+		}
+		value = strconv.FormatBool(scfg.IsPriorityQueue())
+
+	case "scheduler.work_hours.enabled":
+		value = strconv.FormatBool(townSettings.Scheduler.GetWorkHours().Enabled)
+
+	case "scheduler.work_hours.start":
+		wh := townSettings.Scheduler.GetWorkHours()
+		value = wh.Start
+		if value == "" {
+			value = "09:00"
+		}
+
+	case "scheduler.work_hours.end":
+		wh := townSettings.Scheduler.GetWorkHours()
+		value = wh.End
+		if value == "" {
+			value = "18:00"
+		}
+
+	case "scheduler.work_hours.timezone":
+		wh := townSettings.Scheduler.GetWorkHours()
+		value = wh.Timezone
+		if value == "" {
+			value = "UTC"
+		}
+
+	case "scheduler.backpressure.enabled":
+		value = strconv.FormatBool(townSettings.Scheduler.GetBackpressure().Enabled)
+
+	case "scheduler.backpressure.queue_depth_warning":
+		value = strconv.Itoa(townSettings.Scheduler.GetBackpressure().QueueDepthWarningV())
+
+	case "scheduler.backpressure.queue_depth_limit":
+		value = strconv.Itoa(townSettings.Scheduler.GetBackpressure().QueueDepthLimitV())
+
 	case "maintenance.window", "maintenance.interval", "maintenance.threshold":
 		return getMaintenanceConfig(townRoot, key)
 
@@ -830,7 +979,7 @@ func runConfigGet(cmd *cobra.Command, args []string) error {
 		if strings.HasPrefix(key, "lifecycle.") {
 			return getLifecycleConfig(townRoot, key)
 		}
-		return fmt.Errorf("unknown config key: %q\n\nSupported keys:\n  convoy.notify_on_complete\n  cli_theme\n  default_agent\n  scheduler.max_polecats\n  scheduler.batch_size\n  scheduler.spawn_delay\n  maintenance.window\n  maintenance.interval\n  maintenance.threshold\n  lifecycle.reaper.*\n  lifecycle.compactor.*\n  lifecycle.doctor.*\n  lifecycle.backup.*", key)
+		return fmt.Errorf("unknown config key: %q\n\nSupported keys:\n  convoy.notify_on_complete\n  cli_theme\n  default_agent\n  scheduler.max_polecats\n  scheduler.max_polecats_per_rig\n  scheduler.batch_size\n  scheduler.spawn_delay\n  scheduler.priority_queue\n  scheduler.work_hours.enabled\n  scheduler.work_hours.start\n  scheduler.work_hours.end\n  scheduler.work_hours.timezone\n  scheduler.backpressure.enabled\n  scheduler.backpressure.queue_depth_warning\n  scheduler.backpressure.queue_depth_limit\n  maintenance.window\n  maintenance.interval\n  maintenance.threshold\n  lifecycle.reaper.*\n  lifecycle.compactor.*\n  lifecycle.doctor.*\n  lifecycle.backup.*", key)
 	}
 
 	fmt.Println(value)
@@ -1176,9 +1325,147 @@ func parseBool(s string) (bool, error) {
 	}
 }
 
+var configPricingCmd = &cobra.Command{
+	Use:   "pricing [model] [input] [output]",
+	Short: "View or update model pricing table",
+	Long: `View or update per-model pricing used for cost calculations.
+
+With no arguments, shows the effective pricing table (user overrides merged
+over compiled-in defaults). User-configured entries are marked with *.
+
+With arguments, sets pricing for a model:
+  gt config pricing <model-id> <input-per-M> <output-per-M>
+
+Cache pricing is auto-calculated (cache_read = 10% of input, cache_create = 125% of input)
+unless overridden via settings/config.json directly.
+
+Examples:
+  gt config pricing                                      # Show all pricing
+  gt config pricing claude-sonnet-4-20250514 3.0 15.0    # Set sonnet pricing
+  gt config pricing --reset                              # Remove all user overrides`,
+	Args: cobra.MaximumNArgs(3),
+	RunE: runConfigPricing,
+}
+
+var configPricingReset bool
+
+func runConfigPricing(cmd *cobra.Command, args []string) error {
+	townRoot, err := workspace.FindFromCwd()
+	if err != nil {
+		return fmt.Errorf("finding town root: %w", err)
+	}
+
+	settingsPath := config.TownSettingsPath(townRoot)
+	townSettings, err := config.LoadOrCreateTownSettings(settingsPath)
+	if err != nil {
+		return fmt.Errorf("loading town settings: %w", err)
+	}
+
+	// Reset mode: remove all user overrides
+	if configPricingReset {
+		townSettings.ModelPricing = nil
+		if err := config.SaveTownSettings(settingsPath, townSettings); err != nil {
+			return fmt.Errorf("saving settings: %w", err)
+		}
+		fmt.Println("Model pricing reset to compiled-in defaults.")
+		return nil
+	}
+
+	if len(args) == 0 {
+		// Show effective pricing table
+		userModels := make(map[string]bool)
+		if townSettings.ModelPricing != nil {
+			for m := range townSettings.ModelPricing {
+				userModels[m] = true
+			}
+		}
+
+		// Collect all model IDs (defaults + user)
+		models := make(map[string]bool)
+		for m := range defaultModelPricing {
+			if m != "default" {
+				models[m] = true
+			}
+		}
+		for m := range userModels {
+			models[m] = true
+		}
+
+		// Sort model names
+		var sorted []string
+		for m := range models {
+			sorted = append(sorted, m)
+		}
+		sort.Strings(sorted)
+
+		effective := getModelPricing()
+
+		fmt.Printf("%-35s  %8s  %8s  %10s  %12s  %s\n",
+			"MODEL", "INPUT/$M", "OUT/$M", "CACHE_RD/$M", "CACHE_CR/$M", "SOURCE")
+		for _, m := range sorted {
+			p := effective[m]
+			source := "default"
+			if userModels[m] {
+				source = "config *"
+			}
+			fmt.Printf("%-35s  %8.2f  %8.2f  %10.2f  %12.2f  %s\n",
+				m, p.InputPerMillion, p.OutputPerMillion,
+				p.CacheReadPerMillion, p.CacheCreatePerMillion, source)
+		}
+
+		// Show default/fallback
+		dflt := effective["default"]
+		fmt.Printf("%-35s  %8.2f  %8.2f  %10.2f  %12.2f  %s\n",
+			"(fallback for unknown models)", dflt.InputPerMillion, dflt.OutputPerMillion,
+			dflt.CacheReadPerMillion, dflt.CacheCreatePerMillion, "default")
+
+		return nil
+	}
+
+	// Set pricing: need exactly 3 args
+	if len(args) != 3 {
+		return fmt.Errorf("usage: gt config pricing <model-id> <input-per-M> <output-per-M>")
+	}
+
+	modelID := args[0]
+	inputPrice, err := strconv.ParseFloat(args[1], 64)
+	if err != nil {
+		return fmt.Errorf("invalid input price %q: %w", args[1], err)
+	}
+	outputPrice, err := strconv.ParseFloat(args[2], 64)
+	if err != nil {
+		return fmt.Errorf("invalid output price %q: %w", args[2], err)
+	}
+	if inputPrice < 0 || outputPrice < 0 {
+		return fmt.Errorf("prices must be non-negative")
+	}
+
+	if townSettings.ModelPricing == nil {
+		townSettings.ModelPricing = make(map[string]*config.ModelPricingEntry)
+	}
+	townSettings.ModelPricing[modelID] = &config.ModelPricingEntry{
+		InputPerMillion:  inputPrice,
+		OutputPerMillion: outputPrice,
+	}
+
+	if err := config.SaveTownSettings(settingsPath, townSettings); err != nil {
+		return fmt.Errorf("saving settings: %w", err)
+	}
+
+	cacheRead := inputPrice * 0.1
+	cacheCreate := inputPrice * 1.25
+	fmt.Printf("Set pricing for %s:\n", style.Bold.Render(modelID))
+	fmt.Printf("  Input:        $%.2f/M tokens\n", inputPrice)
+	fmt.Printf("  Output:       $%.2f/M tokens\n", outputPrice)
+	fmt.Printf("  Cache Read:   $%.2f/M tokens (auto)\n", cacheRead)
+	fmt.Printf("  Cache Create: $%.2f/M tokens (auto)\n", cacheCreate)
+	return nil
+}
+
 func init() {
 	// Add flags
 	configAgentListCmd.Flags().BoolVar(&configAgentListJSON, "json", false, "Output as JSON")
+	configPricingCmd.Flags().BoolVar(&configPricingReset, "reset", false, "Remove all user pricing overrides")
 
 	// Add agent subcommands
 	configAgentCmd := &cobra.Command{
@@ -1202,6 +1489,7 @@ config values such as the default AI model or provider.`,
 	configCmd.AddCommand(configAgentEmailDomainCmd)
 	configCmd.AddCommand(configSetCmd)
 	configCmd.AddCommand(configGetCmd)
+	configCmd.AddCommand(configPricingCmd)
 
 	// Register with root
 	rootCmd.AddCommand(configCmd)

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/steveyegge/gastown/internal/beads"
 	"github.com/steveyegge/gastown/internal/config"
 	"github.com/steveyegge/gastown/internal/constants"
 	"github.com/steveyegge/gastown/internal/session"
@@ -42,6 +43,13 @@ var (
 
 	// Migrate subcommand flags
 	migrateDryRun bool
+
+	// Analyze subcommand flags
+	analyzeWeek bool
+	analyzeDays int
+
+	// Forecast subcommand flags
+	forecastJSON bool
 )
 
 var costsCmd = &cobra.Command{
@@ -64,7 +72,9 @@ Examples:
 
 Subcommands:
   gt costs record       # Record session cost to local log file (Stop hook)
-  gt costs digest       # Aggregate log entries into daily digest bead (Deacon patrol)`,
+  gt costs digest       # Aggregate log entries into daily digest bead (Deacon patrol)
+  gt costs forecast     # Projected daily spend at current burn rate
+  gt costs analyze      # Token usage and cache efficiency analysis`,
 	RunE: runCosts,
 }
 
@@ -128,6 +138,18 @@ Examples:
 	RunE: runCostsMigrate,
 }
 
+var costsSnapshotCmd = &cobra.Command{
+	Use:   "snapshot",
+	Short: "Snapshot current session costs to live cost file (called by hooks)",
+	RunE:  runCostsSnapshot,
+}
+
+var costsLiveCmd = &cobra.Command{
+	Use:   "live",
+	Short: "Show real-time costs from all running sessions with model and daily totals",
+	RunE:  runCostsLive,
+}
+
 func init() {
 	rootCmd.AddCommand(costsCmd)
 	costsCmd.Flags().BoolVar(&costsJSON, "json", false, "Output as JSON")
@@ -151,6 +173,23 @@ func init() {
 	// Add migrate subcommand
 	costsCmd.AddCommand(costsMigrateCmd)
 	costsMigrateCmd.Flags().BoolVar(&migrateDryRun, "dry-run", false, "Preview what would be migrated without making changes")
+
+	// Add snapshot subcommand
+	costsCmd.AddCommand(costsSnapshotCmd)
+
+	// Add live subcommand
+	costsCmd.AddCommand(costsLiveCmd)
+	costsLiveCmd.Flags().BoolVar(&costsJSON, "json", false, "Output as JSON")
+
+	// Add analyze subcommand
+	costsCmd.AddCommand(costsAnalyzeCmd)
+	costsAnalyzeCmd.Flags().BoolVar(&costsJSON, "json", false, "Output as JSON")
+	costsAnalyzeCmd.Flags().BoolVar(&analyzeWeek, "week", false, "Analyze this week's costs (last 7 days)")
+	costsAnalyzeCmd.Flags().IntVar(&analyzeDays, "days", 1, "Number of days to analyze")
+
+	// Add forecast subcommand
+	costsCmd.AddCommand(costsForecastCmd)
+	costsForecastCmd.Flags().BoolVar(&forecastJSON, "json", false, "Output as JSON")
 }
 
 // SessionCost represents cost info for a single session.
@@ -163,16 +202,43 @@ type SessionCost struct {
 	Running bool    `json:"running"`
 }
 
-// CostEntry is a ledger entry for historical cost tracking.
-type CostEntry struct {
-	SessionID string    `json:"session_id"`
+// LiveCostEntry represents a snapshot of a running session's cost.
+type LiveCostEntry struct {
+	Session   string    `json:"session"`
 	Role      string    `json:"role"`
 	Rig       string    `json:"rig,omitempty"`
 	Worker    string    `json:"worker,omitempty"`
+	Model     string    `json:"model,omitempty"`
 	CostUSD   float64   `json:"cost_usd"`
-	StartedAt time.Time `json:"started_at"`
-	EndedAt   time.Time `json:"ended_at"`
-	WorkItem  string    `json:"work_item,omitempty"`
+	Running   bool      `json:"running"`
+	Timestamp time.Time `json:"timestamp"`
+}
+
+// LiveCostSnapshot represents a point-in-time cost snapshot of all running sessions.
+type LiveCostSnapshot struct {
+	Timestamp  time.Time       `json:"timestamp"`
+	Sessions   []LiveCostEntry `json:"sessions"`
+	TotalLive  float64         `json:"total_live_usd"`
+	TotalToday float64         `json:"total_today_usd"`
+}
+
+// CostEntry is a ledger entry for historical cost tracking.
+type CostEntry struct {
+	SessionID                string    `json:"session_id"`
+	Role                     string    `json:"role"`
+	Rig                      string    `json:"rig,omitempty"`
+	Worker                   string    `json:"worker,omitempty"`
+	CostUSD                  float64   `json:"cost_usd"`
+	StartedAt                time.Time `json:"started_at"`
+	EndedAt                  time.Time `json:"ended_at"`
+	WorkItem                 string    `json:"work_item,omitempty"`
+	ConvoyID                 string    `json:"convoy_id,omitempty"`
+	Model                    string    `json:"model,omitempty"`
+	InputTokens              int       `json:"input_tokens,omitempty"`
+	OutputTokens             int       `json:"output_tokens,omitempty"`
+	CacheReadInputTokens     int       `json:"cache_read_input_tokens,omitempty"`
+	CacheCreationInputTokens int       `json:"cache_creation_input_tokens,omitempty"`
+	CacheHitRate             float64   `json:"cache_hit_rate,omitempty"`
 }
 
 // CostsOutput is the JSON output structure.
@@ -219,14 +285,17 @@ type TokenUsage struct {
 	OutputTokens             int
 }
 
-// Model pricing per million tokens (as of Jan 2025).
-// See: https://www.anthropic.com/pricing
-var modelPricing = map[string]struct {
+// modelPricingEntry holds per-million-token pricing for cost calculation.
+type modelPricingEntry struct {
 	InputPerMillion       float64
 	OutputPerMillion      float64
 	CacheReadPerMillion   float64 // 90% discount on input price
 	CacheCreatePerMillion float64 // 25% premium on input price
-}{
+}
+
+// defaultModelPricing is the compiled-in pricing table (as of Jan 2025).
+// See: https://www.anthropic.com/pricing
+var defaultModelPricing = map[string]modelPricingEntry{
 	// Claude Opus 4.5
 	"claude-opus-4-5-20251101": {15.0, 75.0, 1.5, 18.75},
 	// Claude Sonnet 4
@@ -235,6 +304,47 @@ var modelPricing = map[string]struct {
 	"claude-3-5-haiku-20241022": {1.0, 5.0, 0.1, 1.25},
 	// Fallback for unknown models (use Sonnet pricing)
 	"default": {3.0, 15.0, 0.3, 3.75},
+}
+
+// getModelPricing returns the effective pricing table, merging user config over defaults.
+func getModelPricing() map[string]modelPricingEntry {
+	// Start with a copy of defaults
+	effective := make(map[string]modelPricingEntry, len(defaultModelPricing))
+	for k, v := range defaultModelPricing {
+		effective[k] = v
+	}
+
+	// Try to load user overrides from town settings
+	townRoot, err := workspace.FindFromCwd()
+	if err != nil {
+		return effective
+	}
+	settings, err := config.LoadOrCreateTownSettings(config.TownSettingsPath(townRoot))
+	if err != nil || settings.ModelPricing == nil {
+		return effective
+	}
+
+	// Merge user pricing over defaults
+	for model, entry := range settings.ModelPricing {
+		p := modelPricingEntry{
+			InputPerMillion:  entry.InputPerMillion,
+			OutputPerMillion: entry.OutputPerMillion,
+		}
+		// Auto-calculate cache pricing if not specified
+		if entry.CacheReadPerMillion > 0 {
+			p.CacheReadPerMillion = entry.CacheReadPerMillion
+		} else {
+			p.CacheReadPerMillion = entry.InputPerMillion * 0.1 // 90% discount
+		}
+		if entry.CacheCreatePerMillion > 0 {
+			p.CacheCreatePerMillion = entry.CacheCreatePerMillion
+		} else {
+			p.CacheCreatePerMillion = entry.InputPerMillion * 1.25 // 25% premium
+		}
+		effective[model] = p
+	}
+
+	return effective
 }
 
 func runCosts(cmd *cobra.Command, args []string) error {
@@ -803,10 +913,11 @@ func calculateCost(usage *TokenUsage) float64 {
 		return 0.0
 	}
 
-	// Look up pricing for the model
-	pricing, ok := modelPricing[usage.Model]
+	// Look up pricing for the model (user config merged over defaults)
+	pricingTable := getModelPricing()
+	pricing, ok := pricingTable[usage.Model]
 	if !ok {
-		pricing = modelPricing["default"]
+		pricing = pricingTable["default"]
 	}
 
 	// Calculate cost (prices are per million tokens)
@@ -818,24 +929,34 @@ func calculateCost(usage *TokenUsage) float64 {
 	return inputCost + cacheReadCost + cacheCreateCost + outputCost
 }
 
-// extractCostFromWorkDir extracts cost from Claude Code transcript for a working directory.
+// extractUsageFromWorkDir extracts token usage from Claude Code transcript for a working directory.
 // This reads the most recent transcript file and sums all token usage.
-func extractCostFromWorkDir(workDir string) (float64, error) {
+func extractUsageFromWorkDir(workDir string) (*TokenUsage, error) {
 	projectDir, err := getClaudeProjectDir(workDir)
 	if err != nil {
-		return 0, fmt.Errorf("getting project dir: %w", err)
+		return nil, fmt.Errorf("getting project dir: %w", err)
 	}
 
 	transcriptPath, err := findLatestTranscript(projectDir)
 	if err != nil {
-		return 0, fmt.Errorf("finding transcript: %w", err)
+		return nil, fmt.Errorf("finding transcript: %w", err)
 	}
 
 	usage, err := parseTranscriptUsage(transcriptPath)
 	if err != nil {
-		return 0, fmt.Errorf("parsing transcript: %w", err)
+		return nil, fmt.Errorf("parsing transcript: %w", err)
 	}
 
+	return usage, nil
+}
+
+// extractCostFromWorkDir extracts cost from Claude Code transcript for a working directory.
+// This reads the most recent transcript file and sums all token usage.
+func extractCostFromWorkDir(workDir string) (float64, error) {
+	usage, err := extractUsageFromWorkDir(workDir)
+	if err != nil {
+		return 0, err
+	}
 	return calculateCost(usage), nil
 }
 
@@ -935,13 +1056,20 @@ func outputLedgerHuman(output CostsOutput, entries []CostEntry) error {
 
 // CostLogEntry represents a single entry in the costs.jsonl log file.
 type CostLogEntry struct {
-	SessionID string    `json:"session_id"`
-	Role      string    `json:"role"`
-	Rig       string    `json:"rig,omitempty"`
-	Worker    string    `json:"worker,omitempty"`
-	CostUSD   float64   `json:"cost_usd"`
-	EndedAt   time.Time `json:"ended_at"`
-	WorkItem  string    `json:"work_item,omitempty"`
+	SessionID                string    `json:"session_id"`
+	Role                     string    `json:"role"`
+	Rig                      string    `json:"rig,omitempty"`
+	Worker                   string    `json:"worker,omitempty"`
+	CostUSD                  float64   `json:"cost_usd"`
+	EndedAt                  time.Time `json:"ended_at"`
+	WorkItem                 string    `json:"work_item,omitempty"`
+	ConvoyID                 string    `json:"convoy_id,omitempty"`
+	Model                    string    `json:"model,omitempty"`
+	InputTokens              int       `json:"input_tokens,omitempty"`
+	OutputTokens             int       `json:"output_tokens,omitempty"`
+	CacheReadInputTokens     int       `json:"cache_read_input_tokens,omitempty"`
+	CacheCreationInputTokens int       `json:"cache_creation_input_tokens,omitempty"`
+	CacheHitRate             float64   `json:"cache_hit_rate,omitempty"`
 }
 
 // getCostsLogPath returns the path to the costs log file.
@@ -989,23 +1117,26 @@ func runCostsRecord(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	// Extract cost from Claude transcript
+	// Extract cost and token usage from Claude transcript
 	var cost float64
+	var usage *TokenUsage
 	if workDir != "" {
 		var err error
-		cost, err = extractCostFromWorkDir(workDir)
+		usage, err = extractUsageFromWorkDir(workDir)
 		if err != nil {
 			if costsVerbose {
-				fmt.Fprintf(os.Stderr, "[costs] could not extract cost from transcript: %v\n", err)
+				fmt.Fprintf(os.Stderr, "[costs] could not extract usage from transcript: %v\n", err)
 			}
-			cost = 0.0
+		}
+		if usage != nil {
+			cost = calculateCost(usage)
 		}
 	}
 
 	// Parse session name
 	role, rig, worker := parseSessionName(session)
 
-	// Build log entry
+	// Build log entry with token-level detail
 	entry := CostLogEntry{
 		SessionID: session,
 		Role:      role,
@@ -1014,6 +1145,23 @@ func runCostsRecord(cmd *cobra.Command, args []string) error {
 		CostUSD:   cost,
 		EndedAt:   time.Now(),
 		WorkItem:  recordWorkItem,
+	}
+
+	// Resolve convoy ID from work item's bead attachment fields
+	if recordWorkItem != "" && entry.ConvoyID == "" {
+		entry.ConvoyID = resolveConvoyIDFromBead(recordWorkItem)
+	}
+
+	if usage != nil {
+		entry.Model = usage.Model
+		entry.InputTokens = usage.InputTokens
+		entry.OutputTokens = usage.OutputTokens
+		entry.CacheReadInputTokens = usage.CacheReadInputTokens
+		entry.CacheCreationInputTokens = usage.CacheCreationInputTokens
+		totalInput := usage.InputTokens + usage.CacheReadInputTokens + usage.CacheCreationInputTokens
+		if totalInput > 0 {
+			entry.CacheHitRate = float64(usage.CacheReadInputTokens) / float64(totalInput)
+		}
 	}
 
 	// Marshal to JSON
@@ -1054,7 +1202,116 @@ func runCostsRecord(cmd *cobra.Command, args []string) error {
 		fmt.Println()
 	}
 
+	// Check spending limits after recording
+	checkAndEnforceSpendingLimits()
+
 	return nil
+}
+
+// checkAndEnforceSpendingLimits checks if spending limits have been exceeded
+// and takes the configured action. Called after each cost record.
+func checkAndEnforceSpendingLimits() {
+	exceeded, action, err := CheckSpendingLimits()
+	if err != nil || !exceeded {
+		return
+	}
+
+	total, _ := GetTodaySpend()
+	switch action {
+	case "warn_only":
+		fmt.Fprintf(os.Stderr, "\n%s Spending limit exceeded (today: $%.2f)\n",
+			style.Warning.Render("⚠ WARNING:"), total)
+	case "pause_autonomous":
+		fmt.Fprintf(os.Stderr, "\n%s Spending limit exceeded (today: $%.2f) — killing autonomous agents\n",
+			style.Error.Render("⛔ LIMIT:"), total)
+		enforceKillswitch(false, false)
+	case "pause_all":
+		fmt.Fprintf(os.Stderr, "\n%s Spending limit exceeded (today: $%.2f) — killing all agents except mayor\n",
+			style.Error.Render("⛔ LIMIT:"), total)
+		enforceKillswitch(true, false)
+	case "kill_all":
+		fmt.Fprintf(os.Stderr, "\n%s Spending limit exceeded (today: $%.2f) — killing all agents\n",
+			style.Error.Render("⛔ LIMIT:"), total)
+		enforceKillswitch(false, true)
+	}
+}
+
+// enforceKillswitch kills agents based on the configured action.
+// This is the programmatic equivalent of `gt killswitch`.
+func enforceKillswitch(killAll, killForce bool) {
+	t := tmux.NewTmux()
+	sessions, err := t.ListSessions()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "  killswitch: failed to list sessions: %v\n", err)
+		return
+	}
+
+	killed := 0
+	for _, sess := range sessions {
+		if !session.IsKnownSession(sess) {
+			continue
+		}
+
+		identity, parseErr := session.ParseSessionName(sess)
+		if parseErr != nil {
+			continue
+		}
+
+		role := string(identity.Role)
+
+		if killForce {
+			// Kill everything
+		} else if killAll {
+			if role == constants.RoleMayor {
+				continue // Preserve mayor
+			}
+		} else {
+			// Default: autonomous only
+			if !autonomousRoles[role] {
+				continue
+			}
+		}
+
+		if err := t.KillSessionWithProcesses(sess); err != nil {
+			fmt.Fprintf(os.Stderr, "  killswitch: failed to kill %s: %v\n", sess, err)
+		} else {
+			killed++
+			fmt.Fprintf(os.Stderr, "  killed: %s (%s)\n", sess, role)
+		}
+	}
+	if killed > 0 {
+		fmt.Fprintf(os.Stderr, "  killswitch: killed %d agent(s)\n", killed)
+	}
+}
+
+// resolveConvoyIDFromBead looks up a bead's attachment fields to find its convoy ID.
+// This is a best-effort lookup — if the bead can't be read, we silently skip.
+func resolveConvoyIDFromBead(beadID string) string {
+	if beadID == "" {
+		return ""
+	}
+
+	// Run bd show to get bead details
+	cmd := exec.Command("bd", "show", beadID, "--json")
+	out, err := cmd.Output()
+	if err != nil {
+		return ""
+	}
+
+	var items []struct {
+		Description string `json:"description"`
+	}
+	if err := json.Unmarshal(out, &items); err != nil || len(items) == 0 {
+		return ""
+	}
+
+	// Parse attachment fields from description
+	issue := &beads.Issue{Description: items[0].Description}
+	fields := beads.ParseAttachmentFields(issue)
+	if fields == nil {
+		return ""
+	}
+	return fields.ConvoyID
 }
 
 // deriveSessionName derives the tmux session name from GT_* environment variables.
@@ -1274,13 +1531,20 @@ func querySessionCostEntries(targetDate time.Time) ([]CostEntry, error) {
 		}
 
 		entries = append(entries, CostEntry{
-			SessionID: logEntry.SessionID,
-			Role:      logEntry.Role,
-			Rig:       logEntry.Rig,
-			Worker:    logEntry.Worker,
-			CostUSD:   logEntry.CostUSD,
-			EndedAt:   logEntry.EndedAt,
-			WorkItem:  logEntry.WorkItem,
+			SessionID:                logEntry.SessionID,
+			Role:                     logEntry.Role,
+			Rig:                      logEntry.Rig,
+			Worker:                   logEntry.Worker,
+			CostUSD:                  logEntry.CostUSD,
+			EndedAt:                  logEntry.EndedAt,
+			WorkItem:                 logEntry.WorkItem,
+			ConvoyID:                 logEntry.ConvoyID,
+			Model:                    logEntry.Model,
+			InputTokens:              logEntry.InputTokens,
+			OutputTokens:             logEntry.OutputTokens,
+			CacheReadInputTokens:     logEntry.CacheReadInputTokens,
+			CacheCreationInputTokens: logEntry.CacheCreationInputTokens,
+			CacheHitRate:             logEntry.CacheHitRate,
 		})
 	}
 
@@ -1513,4 +1777,1057 @@ func runCostsMigrate(cmd *cobra.Command, args []string) error {
 	fmt.Println(style.Dim.Render("New session costs will use ~/.gt/costs.jsonl + daily digests."))
 
 	return nil
+}
+
+// --- Live cost snapshot and live display ---
+
+// getLiveCostsPath returns the path to the live costs snapshot file.
+func getLiveCostsPath() string {
+	return filepath.Join(gtDataDir(), "costs-live.json")
+}
+
+// extractCostAndModelFromWorkDir extracts cost and model from Claude Code transcript for a working directory.
+func extractCostAndModelFromWorkDir(workDir string) (float64, string, error) {
+	projectDir, err := getClaudeProjectDir(workDir)
+	if err != nil {
+		return 0, "", fmt.Errorf("getting project dir: %w", err)
+	}
+
+	transcriptPath, err := findLatestTranscript(projectDir)
+	if err != nil {
+		return 0, "", fmt.Errorf("finding transcript: %w", err)
+	}
+
+	usage, err := parseTranscriptUsage(transcriptPath)
+	if err != nil {
+		return 0, "", fmt.Errorf("parsing transcript: %w", err)
+	}
+
+	return calculateCost(usage), usage.Model, nil
+}
+
+// collectLiveCosts gathers real-time cost data from all running sessions.
+func collectLiveCosts() (*LiveCostSnapshot, error) {
+	t := tmux.NewTmux()
+	sessions, err := t.ListSessions()
+	if err != nil {
+		return nil, fmt.Errorf("listing sessions: %w", err)
+	}
+
+	var entries []LiveCostEntry
+	var totalLive float64
+
+	for _, sess := range sessions {
+		if !session.IsKnownSession(sess) {
+			continue
+		}
+
+		role, rig, worker := parseSessionName(sess)
+
+		workDir, err := getTmuxSessionWorkDir(sess)
+		if err != nil {
+			continue
+		}
+
+		cost, model, err := extractCostAndModelFromWorkDir(workDir)
+		if err != nil {
+			cost = 0.0
+			model = ""
+		}
+
+		running := t.IsAgentRunning(sess)
+
+		entries = append(entries, LiveCostEntry{
+			Session:   sess,
+			Role:      role,
+			Rig:       rig,
+			Worker:    worker,
+			Model:     model,
+			CostUSD:   cost,
+			Running:   running,
+			Timestamp: time.Now(),
+		})
+		totalLive += cost
+	}
+
+	sort.Slice(entries, func(i, j int) bool {
+		return entries[i].Session < entries[j].Session
+	})
+
+	// Get today's logged spend
+	todayEntries, _ := querySessionCostEntries(time.Now())
+	var totalToday float64
+	for _, e := range todayEntries {
+		totalToday += e.CostUSD
+	}
+
+	return &LiveCostSnapshot{
+		Timestamp:  time.Now(),
+		Sessions:   entries,
+		TotalLive:  totalLive,
+		TotalToday: totalToday,
+	}, nil
+}
+
+// runCostsSnapshot captures current session costs and writes them to costs-live.json.
+func runCostsSnapshot(cmd *cobra.Command, args []string) error {
+	// Reuse the existing live session scanning logic
+	snapshot, err := collectLiveCosts()
+	if err != nil {
+		return err
+	}
+
+	// Write to costs-live.json
+	livePath := getLiveCostsPath()
+	// Ensure directory exists
+	if err := os.MkdirAll(filepath.Dir(livePath), 0755); err != nil {
+		return fmt.Errorf("creating live costs directory: %w", err)
+	}
+
+	data, err := json.MarshalIndent(snapshot, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshaling live costs: %w", err)
+	}
+
+	// Atomic write via temp file
+	tmpPath := livePath + ".tmp"
+	if err := os.WriteFile(tmpPath, data, 0644); err != nil {
+		return fmt.Errorf("writing live costs: %w", err)
+	}
+	if err := os.Rename(tmpPath, livePath); err != nil {
+		return fmt.Errorf("renaming live costs: %w", err)
+	}
+
+	// Check predictive spend alerts on each snapshot
+	checkPredictiveAlerts()
+
+	return nil
+}
+
+// runCostsLive shows real-time costs with model and daily totals.
+func runCostsLive(cmd *cobra.Command, args []string) error {
+	snapshot, err := collectLiveCosts()
+	if err != nil {
+		return err
+	}
+
+	if costsJSON {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(snapshot)
+	}
+
+	return outputLiveCostsHuman(snapshot)
+}
+
+func outputLiveCostsHuman(snapshot *LiveCostSnapshot) error {
+	if len(snapshot.Sessions) == 0 {
+		fmt.Println(style.Dim.Render("No Gas Town sessions found"))
+		return nil
+	}
+
+	fmt.Printf("\n%s Live Session Costs\n\n", style.Bold.Render("$"))
+
+	// Build today's costs by session for the TODAY column
+	todayBySession := make(map[string]float64)
+	todayEntries, _ := querySessionCostEntries(time.Now())
+	for _, e := range todayEntries {
+		todayBySession[e.SessionID] += e.CostUSD
+	}
+
+	// Header
+	fmt.Printf("%-22s %-10s %-15s %-25s %10s %10s\n",
+		"AGENT", "ROLE", "RIG", "MODEL", "SESSION $", "TODAY $")
+	fmt.Println(strings.Repeat("-", 95))
+
+	for _, c := range snapshot.Sessions {
+		statusIcon := style.Success.Render("*")
+		if !c.Running {
+			statusIcon = style.Dim.Render("o")
+		}
+
+		rigWorker := c.Rig
+		if c.Worker != "" && c.Worker != c.Rig {
+			if rigWorker != "" {
+				rigWorker += "/" + c.Worker
+			} else {
+				rigWorker = c.Worker
+			}
+		}
+
+		// Shorten model name for display
+		model := shortenModelName(c.Model)
+
+		// Today's total for this session (from log)
+		todayStr := ""
+		sessionToday := todayBySession[c.Session]
+		if sessionToday > 0 {
+			todayStr = fmt.Sprintf("$%.2f", sessionToday)
+		}
+
+		fmt.Printf("%s %-20s %-10s %-15s %-25s %10s %10s\n",
+			statusIcon,
+			c.Session,
+			c.Role,
+			rigWorker,
+			model,
+			fmt.Sprintf("$%.2f", c.CostUSD),
+			todayStr)
+	}
+
+	fmt.Println(strings.Repeat("-", 95))
+	fmt.Printf("%-22s %-10s %-15s %-25s %10s %10s\n",
+		style.Bold.Render("TOTAL"), "", "", "",
+		style.Bold.Render(fmt.Sprintf("$%.2f", snapshot.TotalLive)),
+		style.Bold.Render(fmt.Sprintf("$%.2f", snapshot.TotalToday)))
+
+	// Show spending limit status
+	limits := loadSpendingLimits()
+	if limits != nil && limits.DailyLimitUSD > 0 {
+		combined := snapshot.TotalLive + snapshot.TotalToday
+		pct := (combined / limits.DailyLimitUSD) * 100
+		statusIcon := style.Success.Render("*")
+		if pct >= 100 {
+			statusIcon = style.Error.Render("!")
+		} else if pct >= float64(limits.WarningThresholdPct) {
+			statusIcon = style.Warning.Render("!")
+		}
+		fmt.Printf("\n  %s Budget: $%.2f / $%.2f (%.0f%%)\n",
+			statusIcon, combined, limits.DailyLimitUSD, pct)
+	}
+
+	fmt.Println()
+	return nil
+}
+
+// shortenModelName returns a compact display name for a model.
+func shortenModelName(model string) string {
+	replacements := map[string]string{
+		"claude-opus-4-5-20251101":  "opus-4.5",
+		"claude-sonnet-4-20250514":  "sonnet-4",
+		"claude-3-5-haiku-20241022": "haiku-3.5",
+	}
+	if short, ok := replacements[model]; ok {
+		return short
+	}
+	if model == "" {
+		return "-"
+	}
+	// Truncate long model names
+	if len(model) > 25 {
+		return model[:22] + "..."
+	}
+	return model
+}
+
+// ReadLiveCostSnapshot reads the latest live cost snapshot from disk.
+// Returns nil if the file doesn't exist or is stale (>60s old).
+func ReadLiveCostSnapshot() *LiveCostSnapshot {
+	livePath := getLiveCostsPath()
+	data, err := os.ReadFile(livePath)
+	if err != nil {
+		return nil
+	}
+
+	var snapshot LiveCostSnapshot
+	if err := json.Unmarshal(data, &snapshot); err != nil {
+		return nil
+	}
+
+	// Consider stale if older than 60 seconds
+	if time.Since(snapshot.Timestamp) > 60*time.Second {
+		return nil
+	}
+
+	return &snapshot
+}
+
+// CollectLiveCosts gathers real-time cost data from all running sessions.
+// This is exported for use by the web API.
+func CollectLiveCosts() (*LiveCostSnapshot, error) {
+	return collectLiveCosts()
+}
+
+// --- gt costs analyze ---
+
+var costsAnalyzeCmd = &cobra.Command{
+	Use:   "analyze",
+	Short: "Analyze token usage and cache efficiency",
+	Long: `Analyze token-level cost data to identify optimization opportunities.
+
+Shows cache hit rate per role, input/output token ratios, model usage breakdown,
+and identifies roles with low cache utilization.
+
+Examples:
+  gt costs analyze              # Analyze today's costs
+  gt costs analyze --week       # Analyze last 7 days
+  gt costs analyze --days 3     # Analyze last 3 days
+  gt costs analyze --json       # Output as JSON`,
+	RunE: runCostsAnalyze,
+}
+
+// CostAnalysis is the top-level analysis result.
+type CostAnalysis struct {
+	Period      string              `json:"period"`
+	TotalCost   float64             `json:"total_cost_usd"`
+	Sessions    int                 `json:"sessions"`
+	TotalTokens TokenSummary        `json:"total_tokens"`
+	ByRole      map[string]*RoleAnalysis  `json:"by_role"`
+	ByModel     map[string]*ModelAnalysis `json:"by_model"`
+	Insights    []string            `json:"insights"`
+}
+
+// TokenSummary aggregates token counts.
+type TokenSummary struct {
+	Input              int     `json:"input"`
+	Output             int     `json:"output"`
+	CacheRead          int     `json:"cache_read"`
+	CacheCreation      int     `json:"cache_creation"`
+	Total              int     `json:"total"`
+	CacheHitRate       float64 `json:"cache_hit_rate"`
+	InputOutputRatio   float64 `json:"input_output_ratio"`
+}
+
+// RoleAnalysis holds per-role analytics.
+type RoleAnalysis struct {
+	Role         string       `json:"role"`
+	Sessions     int          `json:"sessions"`
+	TotalCost    float64      `json:"total_cost_usd"`
+	AvgCost      float64      `json:"avg_cost_usd"`
+	Tokens       TokenSummary `json:"tokens"`
+	Models       []string     `json:"models"`
+}
+
+// ModelAnalysis holds per-model analytics.
+type ModelAnalysis struct {
+	Model        string       `json:"model"`
+	Sessions     int          `json:"sessions"`
+	TotalCost    float64      `json:"total_cost_usd"`
+	Tokens       TokenSummary `json:"tokens"`
+	Roles        []string     `json:"roles"`
+}
+
+func runCostsAnalyze(cmd *cobra.Command, args []string) error {
+	days := analyzeDays
+	if analyzeWeek {
+		days = 7
+	}
+
+	// Collect entries across the requested days
+	var allEntries []CostEntry
+	now := time.Now()
+	for i := 0; i < days; i++ {
+		entries, err := querySessionCostEntries(now.AddDate(0, 0, -i))
+		if err != nil {
+			return fmt.Errorf("querying costs for day %d: %w", i, err)
+		}
+		allEntries = append(allEntries, entries...)
+	}
+
+	if len(allEntries) == 0 {
+		fmt.Println(style.Dim.Render("No cost data found for the requested period"))
+		return nil
+	}
+
+	analysis := buildCostAnalysis(allEntries, days)
+
+	if costsJSON {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(analysis)
+	}
+
+	printCostAnalysis(analysis)
+	return nil
+}
+
+func buildCostAnalysis(entries []CostEntry, days int) *CostAnalysis {
+	analysis := &CostAnalysis{
+		ByRole:  make(map[string]*RoleAnalysis),
+		ByModel: make(map[string]*ModelAnalysis),
+	}
+
+	if days == 1 {
+		analysis.Period = "today"
+	} else {
+		analysis.Period = fmt.Sprintf("last %d days", days)
+	}
+
+	analysis.Sessions = len(entries)
+
+	// Aggregate
+	var totalInput, totalOutput, totalCacheRead, totalCacheCreate int
+	roleModels := make(map[string]map[string]bool) // role -> set of models
+	modelRoles := make(map[string]map[string]bool)  // model -> set of roles
+
+	for _, e := range entries {
+		analysis.TotalCost += e.CostUSD
+
+		totalInput += e.InputTokens
+		totalOutput += e.OutputTokens
+		totalCacheRead += e.CacheReadInputTokens
+		totalCacheCreate += e.CacheCreationInputTokens
+
+		// Per-role aggregation
+		role := e.Role
+		if role == "" {
+			role = "unknown"
+		}
+		ra, ok := analysis.ByRole[role]
+		if !ok {
+			ra = &RoleAnalysis{Role: role}
+			analysis.ByRole[role] = ra
+			roleModels[role] = make(map[string]bool)
+		}
+		ra.Sessions++
+		ra.TotalCost += e.CostUSD
+		ra.Tokens.Input += e.InputTokens
+		ra.Tokens.Output += e.OutputTokens
+		ra.Tokens.CacheRead += e.CacheReadInputTokens
+		ra.Tokens.CacheCreation += e.CacheCreationInputTokens
+		if e.Model != "" {
+			roleModels[role][e.Model] = true
+		}
+
+		// Per-model aggregation
+		model := e.Model
+		if model == "" {
+			model = "unknown"
+		}
+		ma, ok := analysis.ByModel[model]
+		if !ok {
+			ma = &ModelAnalysis{Model: model}
+			analysis.ByModel[model] = ma
+			modelRoles[model] = make(map[string]bool)
+		}
+		ma.Sessions++
+		ma.TotalCost += e.CostUSD
+		ma.Tokens.Input += e.InputTokens
+		ma.Tokens.Output += e.OutputTokens
+		ma.Tokens.CacheRead += e.CacheReadInputTokens
+		ma.Tokens.CacheCreation += e.CacheCreationInputTokens
+		if e.Role != "" {
+			modelRoles[model][e.Role] = true
+		}
+	}
+
+	// Compute totals
+	totalAll := totalInput + totalOutput + totalCacheRead + totalCacheCreate
+	analysis.TotalTokens = TokenSummary{
+		Input:         totalInput,
+		Output:        totalOutput,
+		CacheRead:     totalCacheRead,
+		CacheCreation: totalCacheCreate,
+		Total:         totalAll,
+	}
+	totalInputAll := totalInput + totalCacheRead + totalCacheCreate
+	if totalInputAll > 0 {
+		analysis.TotalTokens.CacheHitRate = float64(totalCacheRead) / float64(totalInputAll)
+	}
+	if totalOutput > 0 {
+		analysis.TotalTokens.InputOutputRatio = float64(totalInputAll) / float64(totalOutput)
+	}
+
+	// Finalize per-role
+	for role, ra := range analysis.ByRole {
+		if ra.Sessions > 0 {
+			ra.AvgCost = ra.TotalCost / float64(ra.Sessions)
+		}
+		roleInputAll := ra.Tokens.Input + ra.Tokens.CacheRead + ra.Tokens.CacheCreation
+		ra.Tokens.Total = roleInputAll + ra.Tokens.Output
+		if roleInputAll > 0 {
+			ra.Tokens.CacheHitRate = float64(ra.Tokens.CacheRead) / float64(roleInputAll)
+		}
+		if ra.Tokens.Output > 0 {
+			ra.Tokens.InputOutputRatio = float64(roleInputAll) / float64(ra.Tokens.Output)
+		}
+		for m := range roleModels[role] {
+			ra.Models = append(ra.Models, shortenModelName(m))
+		}
+		sort.Strings(ra.Models)
+	}
+
+	// Finalize per-model
+	for model, ma := range analysis.ByModel {
+		modelInputAll := ma.Tokens.Input + ma.Tokens.CacheRead + ma.Tokens.CacheCreation
+		ma.Tokens.Total = modelInputAll + ma.Tokens.Output
+		if modelInputAll > 0 {
+			ma.Tokens.CacheHitRate = float64(ma.Tokens.CacheRead) / float64(modelInputAll)
+		}
+		if ma.Tokens.Output > 0 {
+			ma.Tokens.InputOutputRatio = float64(modelInputAll) / float64(ma.Tokens.Output)
+		}
+		for r := range modelRoles[model] {
+			ma.Roles = append(ma.Roles, r)
+		}
+		sort.Strings(ma.Roles)
+	}
+
+	// Generate insights
+	analysis.Insights = generateCostInsights(analysis)
+
+	return analysis
+}
+
+func generateCostInsights(a *CostAnalysis) []string {
+	var insights []string
+
+	// Check overall cache hit rate
+	if a.TotalTokens.CacheHitRate < 0.5 && a.TotalTokens.Total > 0 {
+		insights = append(insights, fmt.Sprintf(
+			"Low overall cache hit rate (%.0f%%). Prompt caching may not be effective — check template stability.",
+			a.TotalTokens.CacheHitRate*100))
+	} else if a.TotalTokens.CacheHitRate >= 0.8 {
+		insights = append(insights, fmt.Sprintf(
+			"Good cache hit rate (%.0f%%). Prompt caching is working well.",
+			a.TotalTokens.CacheHitRate*100))
+	}
+
+	// Identify roles with low cache utilization
+	for _, ra := range a.ByRole {
+		if ra.Tokens.Total == 0 {
+			continue
+		}
+		if ra.Tokens.CacheHitRate < 0.3 && ra.Sessions >= 3 {
+			insights = append(insights, fmt.Sprintf(
+				"Role '%s' has low cache hit rate (%.0f%% across %d sessions). Consider stabilizing its prompt template.",
+				ra.Role, ra.Tokens.CacheHitRate*100, ra.Sessions))
+		}
+	}
+
+	// High output ratio = expensive generation
+	for _, ra := range a.ByRole {
+		if ra.Tokens.Total == 0 || ra.Tokens.Output == 0 {
+			continue
+		}
+		if ra.Tokens.InputOutputRatio < 2.0 && ra.Sessions >= 2 {
+			insights = append(insights, fmt.Sprintf(
+				"Role '%s' has high output ratio (%.1f:1 input:output). Output tokens are 5x more expensive — review if generation is excessive.",
+				ra.Role, ra.Tokens.InputOutputRatio))
+		}
+	}
+
+	// Check if no token data is available
+	if a.TotalTokens.Total == 0 && a.Sessions > 0 {
+		insights = append(insights, "No token-level data available. Token analytics require sessions recorded after this feature was enabled.")
+	}
+
+	return insights
+}
+
+func printCostAnalysis(a *CostAnalysis) {
+	fmt.Printf("\n%s Cost Analysis (%s)\n\n", style.Bold.Render("📊"), a.Period)
+
+	// Summary
+	fmt.Printf("  Total: %s across %d sessions\n",
+		style.Bold.Render(fmt.Sprintf("$%.2f", a.TotalCost)), a.Sessions)
+
+	if a.TotalTokens.Total > 0 {
+		fmt.Printf("  Tokens: %s total (cache hit rate: %s)\n",
+			formatTokenCount(a.TotalTokens.Total),
+			formatPct(a.TotalTokens.CacheHitRate))
+		fmt.Printf("  Breakdown: %s input, %s output, %s cache-read, %s cache-create\n",
+			formatTokenCount(a.TotalTokens.Input),
+			formatTokenCount(a.TotalTokens.Output),
+			formatTokenCount(a.TotalTokens.CacheRead),
+			formatTokenCount(a.TotalTokens.CacheCreation))
+	}
+
+	// By Role
+	fmt.Printf("\n%s\n", style.Bold.Render("By Role:"))
+	fmt.Printf("  %-15s %8s %8s %10s %10s %10s\n",
+		"ROLE", "SESSIONS", "COST", "CACHE HIT", "IN:OUT", "MODEL")
+	fmt.Printf("  %s\n", strings.Repeat("─", 70))
+
+	roles := make([]string, 0, len(a.ByRole))
+	for role := range a.ByRole {
+		roles = append(roles, role)
+	}
+	sort.Strings(roles)
+
+	for _, role := range roles {
+		ra := a.ByRole[role]
+		models := strings.Join(ra.Models, ",")
+		if models == "" {
+			models = "-"
+		}
+		cacheStr := "-"
+		ioStr := "-"
+		if ra.Tokens.Total > 0 {
+			cacheStr = formatPct(ra.Tokens.CacheHitRate)
+			ioStr = fmt.Sprintf("%.1f:1", ra.Tokens.InputOutputRatio)
+		}
+		fmt.Printf("  %-15s %8d %7s %10s %10s %10s\n",
+			role, ra.Sessions, fmt.Sprintf("$%.2f", ra.TotalCost),
+			cacheStr, ioStr, models)
+	}
+
+	// By Model
+	fmt.Printf("\n%s\n", style.Bold.Render("By Model:"))
+	fmt.Printf("  %-15s %8s %8s %10s %s\n",
+		"MODEL", "SESSIONS", "COST", "CACHE HIT", "ROLES")
+	fmt.Printf("  %s\n", strings.Repeat("─", 60))
+
+	models := make([]string, 0, len(a.ByModel))
+	for model := range a.ByModel {
+		models = append(models, model)
+	}
+	sort.Strings(models)
+
+	for _, model := range models {
+		ma := a.ByModel[model]
+		cacheStr := "-"
+		if ma.Tokens.Total > 0 {
+			cacheStr = formatPct(ma.Tokens.CacheHitRate)
+		}
+		rolesStr := strings.Join(ma.Roles, ", ")
+		fmt.Printf("  %-15s %8d %7s %10s %s\n",
+			shortenModelName(model), ma.Sessions,
+			fmt.Sprintf("$%.2f", ma.TotalCost), cacheStr, rolesStr)
+	}
+
+	// Insights
+	if len(a.Insights) > 0 {
+		fmt.Printf("\n%s\n", style.Bold.Render("Insights:"))
+		for _, insight := range a.Insights {
+			fmt.Printf("  • %s\n", insight)
+		}
+	}
+
+	fmt.Println()
+}
+
+func formatTokenCount(n int) string {
+	if n >= 1_000_000 {
+		return fmt.Sprintf("%.1fM", float64(n)/1_000_000)
+	}
+	if n >= 1_000 {
+		return fmt.Sprintf("%.1fK", float64(n)/1_000)
+	}
+	return fmt.Sprintf("%d", n)
+}
+
+func formatPct(rate float64) string {
+	return fmt.Sprintf("%.0f%%", rate*100)
+}
+
+// AnalyzeCosts builds a cost analysis for the given number of days.
+// Exported for use by the web API.
+func AnalyzeCosts(days int) (*CostAnalysis, error) {
+	var allEntries []CostEntry
+	now := time.Now()
+	for i := 0; i < days; i++ {
+		entries, err := querySessionCostEntries(now.AddDate(0, 0, -i))
+		if err != nil {
+			return nil, fmt.Errorf("querying costs for day %d: %w", i, err)
+		}
+		allEntries = append(allEntries, entries...)
+	}
+	return buildCostAnalysis(allEntries, days), nil
+}
+
+// ConvoyCostEntry represents cost attribution for a single bead within a convoy.
+type ConvoyCostEntry struct {
+	BeadID   string  `json:"bead_id"`
+	Agent    string  `json:"agent,omitempty"`
+	Sessions int     `json:"sessions"`
+	CostUSD  float64 `json:"cost_usd"`
+}
+
+// ConvoyCostSummary represents the total cost breakdown for a convoy.
+type ConvoyCostSummary struct {
+	ConvoyID   string            `json:"convoy_id"`
+	Title      string            `json:"title,omitempty"`
+	Status     string            `json:"status,omitempty"`
+	TotalCost  float64           `json:"total_cost_usd"`
+	Sessions   int               `json:"sessions"`
+	ByBead     []ConvoyCostEntry `json:"by_bead"`
+}
+
+// ConvoyCosts calculates cost attribution for a specific convoy.
+// Exported for use by the web API.
+func ConvoyCosts(convoyID string, days int) (*ConvoyCostSummary, error) {
+	// Collect cost entries across the date range
+	var allEntries []CostEntry
+	now := time.Now()
+	for i := 0; i < days; i++ {
+		entries, err := querySessionCostEntries(now.AddDate(0, 0, -i))
+		if err != nil {
+			continue
+		}
+		allEntries = append(allEntries, entries...)
+	}
+
+	// Filter entries that belong to this convoy (by convoy_id or work_item)
+	beadCosts := make(map[string]*ConvoyCostEntry)
+	totalCost := 0.0
+	totalSessions := 0
+
+	for _, e := range allEntries {
+		if e.ConvoyID != convoyID {
+			continue
+		}
+		beadID := e.WorkItem
+		if beadID == "" {
+			beadID = "(unknown)"
+		}
+		if _, ok := beadCosts[beadID]; !ok {
+			beadCosts[beadID] = &ConvoyCostEntry{
+				BeadID: beadID,
+			}
+		}
+		bc := beadCosts[beadID]
+		bc.Sessions++
+		bc.CostUSD += e.CostUSD
+		if bc.Agent == "" && e.Worker != "" {
+			bc.Agent = e.Worker
+		} else if bc.Agent == "" && e.Role != "" {
+			bc.Agent = e.Role
+		}
+		totalCost += e.CostUSD
+		totalSessions++
+	}
+
+	// Build sorted bead list
+	beadList := make([]ConvoyCostEntry, 0, len(beadCosts))
+	for _, bc := range beadCosts {
+		beadList = append(beadList, *bc)
+	}
+	sort.Slice(beadList, func(i, j int) bool {
+		return beadList[i].CostUSD > beadList[j].CostUSD
+	})
+
+	return &ConvoyCostSummary{
+		ConvoyID:  convoyID,
+		TotalCost: totalCost,
+		Sessions:  totalSessions,
+		ByBead:    beadList,
+	}, nil
+}
+
+// --- gt costs forecast ---
+
+var costsForecastCmd = &cobra.Command{
+	Use:   "forecast",
+	Short: "Show projected daily spend based on current burn rate",
+	Long: `Forecast daily spending based on the current burn rate.
+
+Calculates burn rate from today's spend and hours elapsed, then projects
+the daily total. Compares against configured spending limits and shows
+whether you are on pace to hit the limit.
+
+Examples:
+  gt costs forecast         # Show forecast
+  gt costs forecast --json  # Machine-readable output`,
+	RunE: runCostsForecast,
+}
+
+// CostForecast is the JSON output structure for the forecast command.
+type CostForecast struct {
+	BurnRatePerHourUSD  float64 `json:"burn_rate_per_hour_usd"`
+	TodaySoFarUSD       float64 `json:"today_so_far_usd"`
+	ProjectedDailyUSD   float64 `json:"projected_daily_usd"`
+	DailyLimitUSD       float64 `json:"daily_limit_usd,omitempty"`
+	ProjectedPctOfLimit float64 `json:"projected_pct_of_limit,omitempty"`
+	Status              string  `json:"status"` // "on_pace", "warning", "over_limit"
+	HoursElapsed        float64 `json:"hours_elapsed"`
+	Sessions            int     `json:"sessions"`
+	ActiveSessions      int     `json:"active_sessions,omitempty"`
+	ActiveSessionCost   float64 `json:"active_session_cost_usd,omitempty"`
+}
+
+func runCostsForecast(cmd *cobra.Command, args []string) error {
+	forecast, err := BuildCostForecast()
+	if err != nil {
+		return err
+	}
+
+	if forecastJSON {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(forecast)
+	}
+
+	return outputForecastHuman(forecast)
+}
+
+// BuildCostForecast calculates the current burn rate and projected daily spend.
+// Exported for use by the web API and predictive alerts.
+func BuildCostForecast() (*CostForecast, error) {
+	now := time.Now()
+
+	// Get today's logged costs
+	entries, err := querySessionCostEntries(now)
+	if err != nil {
+		return nil, fmt.Errorf("querying costs: %w", err)
+	}
+
+	var totalToday float64
+	for _, e := range entries {
+		totalToday += e.CostUSD
+	}
+
+	// Calculate hours elapsed since start of day
+	startOfDay := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	hoursElapsed := now.Sub(startOfDay).Hours()
+	if hoursElapsed < 0.1 {
+		hoursElapsed = 0.1 // Avoid division by zero early in the day
+	}
+
+	// Include live session costs (not yet recorded)
+	var activeSessionCost float64
+	var activeSessions int
+	snapshot, liveErr := collectLiveCosts()
+	if liveErr == nil && snapshot != nil {
+		activeSessionCost = snapshot.TotalLive
+		activeSessions = len(snapshot.Sessions)
+	}
+
+	// Total effective spend = logged + live
+	effectiveTotal := totalToday + activeSessionCost
+
+	// Calculate burn rate and projection
+	burnRate := effectiveTotal / hoursElapsed
+	projected := burnRate * 24
+
+	forecast := &CostForecast{
+		BurnRatePerHourUSD: burnRate,
+		TodaySoFarUSD:      effectiveTotal,
+		ProjectedDailyUSD:  projected,
+		Status:             "on_pace",
+		HoursElapsed:       hoursElapsed,
+		Sessions:           len(entries),
+		ActiveSessions:     activeSessions,
+		ActiveSessionCost:  activeSessionCost,
+	}
+
+	// Compare against limits
+	limits := loadSpendingLimits()
+	if limits != nil && limits.DailyLimitUSD > 0 {
+		forecast.DailyLimitUSD = limits.DailyLimitUSD
+		forecast.ProjectedPctOfLimit = (projected / limits.DailyLimitUSD) * 100
+
+		warnPct := float64(limits.WarningThresholdPct)
+		if warnPct == 0 {
+			warnPct = 80
+		}
+		if forecast.ProjectedPctOfLimit >= 100 {
+			forecast.Status = "over_limit"
+		} else if forecast.ProjectedPctOfLimit >= warnPct {
+			forecast.Status = "warning"
+		}
+	}
+
+	return forecast, nil
+}
+
+func outputForecastHuman(f *CostForecast) error {
+	fmt.Printf("\n%s Spend Forecast\n\n", style.Bold.Render("$"))
+
+	fmt.Printf("  Current burn rate:  %s/hour\n", style.Bold.Render(fmt.Sprintf("$%.2f", f.BurnRatePerHourUSD)))
+	fmt.Printf("  Today so far:       $%.2f", f.TodaySoFarUSD)
+	if f.ActiveSessions > 0 {
+		fmt.Printf(" (%d logged + $%.2f in %d active sessions)", f.Sessions, f.ActiveSessionCost, f.ActiveSessions)
+	}
+	fmt.Println()
+	fmt.Printf("  Projected today:    %s\n", style.Bold.Render(fmt.Sprintf("$%.2f", f.ProjectedDailyUSD)))
+
+	if f.DailyLimitUSD > 0 {
+		fmt.Printf("  Daily limit:        $%.2f\n", f.DailyLimitUSD)
+
+		pctStr := fmt.Sprintf("%.0f%%", f.ProjectedPctOfLimit)
+		switch f.Status {
+		case "over_limit":
+			pctStr = style.Error.Render(pctStr + " OVER LIMIT")
+		case "warning":
+			pctStr = style.Warning.Render(pctStr)
+		default:
+			pctStr = style.Success.Render(pctStr)
+		}
+		fmt.Printf("  Status:             %s of limit\n", pctStr)
+	} else {
+		fmt.Printf("  %s\n", style.Dim.Render("No daily limit configured."))
+	}
+
+	fmt.Printf("\n  %s (%.1f hours elapsed today)\n", style.Dim.Render("Based on"), f.HoursElapsed)
+	fmt.Println()
+	return nil
+}
+
+// --- Predictive spend alerts ---
+
+// getForecastAlertPath returns the path to the forecast alert state file.
+// This file tracks the last alert sent to prevent duplicate alerts within a day.
+func getForecastAlertPath() string {
+	return filepath.Join(gtDataDir(), "forecast-alert-state.json")
+}
+
+// ForecastAlertState tracks the last predictive alert to avoid duplicates.
+type ForecastAlertState struct {
+	Date          string  `json:"date"`           // YYYY-MM-DD of last alert
+	LastAlertPct  float64 `json:"last_alert_pct"` // Projected % when last alert fired
+	AlertCount    int     `json:"alert_count"`    // Number of alerts sent today
+}
+
+// checkPredictiveAlerts evaluates the current forecast and sends alerts if needed.
+// Called from runCostsSnapshot (hook-driven) to proactively warn about overspend.
+func checkPredictiveAlerts() {
+	limits := loadSpendingLimits()
+	if limits == nil || limits.DailyLimitUSD <= 0 {
+		return
+	}
+
+	warnPct := float64(limits.WarningThresholdPct)
+	if warnPct == 0 {
+		warnPct = 80
+	}
+
+	// Build forecast
+	forecast, err := BuildCostForecast()
+	if err != nil || forecast == nil {
+		return
+	}
+
+	// Only alert if projected spend crosses warning threshold
+	if forecast.ProjectedPctOfLimit < warnPct {
+		return
+	}
+
+	// Check if we already sent an alert at this level today
+	today := time.Now().Format("2006-01-02")
+	state := loadForecastAlertState()
+
+	if state.Date == today {
+		// Already alerted today — only re-alert if the situation escalated significantly
+		// (crossed from warning to over_limit, or pct jumped by 10+ points)
+		if forecast.ProjectedPctOfLimit-state.LastAlertPct < 10 {
+			return
+		}
+	}
+
+	// Send alert mail to mayor
+	townRoot, err := workspace.FindFromCwd()
+	if err != nil {
+		return
+	}
+
+	var subject, body string
+	if forecast.ProjectedPctOfLimit >= 100 {
+		subject = fmt.Sprintf("ALERT: Projected spend $%.2f EXCEEDS daily limit $%.2f", forecast.ProjectedDailyUSD, forecast.DailyLimitUSD)
+		body = fmt.Sprintf(
+			"Projected daily spend: $%.2f (%.0f%% of $%.2f limit)\n"+
+				"Current burn rate: $%.2f/hour\n"+
+				"Today so far: $%.2f\n"+
+				"Hours elapsed: %.1f\n\n"+
+				"Action: Consider pausing non-essential work or increasing the daily limit.",
+			forecast.ProjectedDailyUSD, forecast.ProjectedPctOfLimit, forecast.DailyLimitUSD,
+			forecast.BurnRatePerHourUSD,
+			forecast.TodaySoFarUSD,
+			forecast.HoursElapsed,
+		)
+	} else {
+		subject = fmt.Sprintf("Spend warning: projected $%.2f (%.0f%% of $%.2f limit)", forecast.ProjectedDailyUSD, forecast.ProjectedPctOfLimit, forecast.DailyLimitUSD)
+		body = fmt.Sprintf(
+			"Projected daily spend: $%.2f (%.0f%% of $%.2f limit)\n"+
+				"Current burn rate: $%.2f/hour\n"+
+				"Today so far: $%.2f\n"+
+				"Hours elapsed: %.1f\n\n"+
+				"This is a predictive warning — actual spend may differ as workload changes.",
+			forecast.ProjectedDailyUSD, forecast.ProjectedPctOfLimit, forecast.DailyLimitUSD,
+			forecast.BurnRatePerHourUSD,
+			forecast.TodaySoFarUSD,
+			forecast.HoursElapsed,
+		)
+	}
+
+	// Send mail to mayor (best-effort)
+	sendMail(townRoot, "mayor/", subject, body)
+
+	// Send OS notification (best-effort)
+	sendOSNotification(subject)
+
+	// Update alert state
+	saveForecastAlertState(ForecastAlertState{
+		Date:         today,
+		LastAlertPct: forecast.ProjectedPctOfLimit,
+		AlertCount:   state.AlertCount + 1,
+	})
+}
+
+// loadForecastAlertState reads the alert state file.
+func loadForecastAlertState() ForecastAlertState {
+	data, err := os.ReadFile(getForecastAlertPath())
+	if err != nil {
+		return ForecastAlertState{}
+	}
+	var state ForecastAlertState
+	if err := json.Unmarshal(data, &state); err != nil {
+		return ForecastAlertState{}
+	}
+	return state
+}
+
+// saveForecastAlertState writes the alert state file.
+func saveForecastAlertState(state ForecastAlertState) {
+	data, err := json.Marshal(state)
+	if err != nil {
+		return
+	}
+	dir := filepath.Dir(getForecastAlertPath())
+	_ = os.MkdirAll(dir, 0755)
+	_ = os.WriteFile(getForecastAlertPath(), data, 0644)
+}
+
+// sendOSNotification sends a desktop notification via notify-send (Linux) or osascript (macOS).
+func sendOSNotification(message string) {
+	// Try notify-send (Linux)
+	cmd := exec.Command("notify-send", "--urgency=critical", "Gas Town Spending Alert", message)
+	if cmd.Run() == nil {
+		return
+	}
+	// Try osascript (macOS)
+	script := fmt.Sprintf(`display notification %q with title "Gas Town Spending Alert" sound name "Basso"`, message)
+	cmd = exec.Command("osascript", "-e", script)
+	_ = cmd.Run() // Best effort
+}
+
+// ConvoyCostsByConvoy aggregates costs across all convoys for the given date range.
+// Exported for use by the web API.
+func ConvoyCostsByConvoy(days int) ([]ConvoyCostSummary, error) {
+	var allEntries []CostEntry
+	now := time.Now()
+	for i := 0; i < days; i++ {
+		entries, err := querySessionCostEntries(now.AddDate(0, 0, -i))
+		if err != nil {
+			continue
+		}
+		allEntries = append(allEntries, entries...)
+	}
+
+	// Group by convoy ID
+	convoyMap := make(map[string]*ConvoyCostSummary)
+	for _, e := range allEntries {
+		if e.ConvoyID == "" {
+			continue
+		}
+		if _, ok := convoyMap[e.ConvoyID]; !ok {
+			convoyMap[e.ConvoyID] = &ConvoyCostSummary{
+				ConvoyID: e.ConvoyID,
+				ByBead:   []ConvoyCostEntry{},
+			}
+		}
+		cs := convoyMap[e.ConvoyID]
+		cs.TotalCost += e.CostUSD
+		cs.Sessions++
+	}
+
+	result := make([]ConvoyCostSummary, 0, len(convoyMap))
+	for _, cs := range convoyMap {
+		result = append(result, *cs)
+	}
+	sort.Slice(result, func(i, j int) bool {
+		return result[i].TotalCost > result[j].TotalCost
+	})
+
+	return result, nil
 }

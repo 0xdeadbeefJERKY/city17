@@ -2,13 +2,16 @@ package daemon
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"time"
 
+	"github.com/steveyegge/gastown/internal/beads"
 	"github.com/steveyegge/gastown/internal/config"
 	"github.com/steveyegge/gastown/internal/dog"
 	"github.com/steveyegge/gastown/internal/mail"
 	"github.com/steveyegge/gastown/internal/plugin"
+	"github.com/steveyegge/gastown/internal/session"
 	"github.com/steveyegge/gastown/internal/tmux"
 )
 
@@ -279,6 +282,103 @@ func (d *Daemon) dispatchPlugins(mgr *dog.Manager, sm *dog.SessionManager, rigsC
 		}
 
 		d.logger.Printf("Handler: dispatched plugin %s to dog %s", p.Name, idleDog.Name)
+	}
+}
+
+// handleIdlePolecats manages idle polecat lifecycle across all rigs.
+// Two-phase cleanup mirroring the dog idle management pattern:
+//   - Phase 1: Kill tmux sessions for polecats idle beyond auto_suspend_after (worktree preserved)
+//   - Phase 2: Remove worktrees for polecats idle beyond auto_remove_after (when pool oversized)
+func (d *Daemon) handleIdlePolecats() {
+	opCfg := d.loadOperationalConfig().GetIdleManagementConfig()
+	rigs := d.getKnownRigs()
+
+	for _, rigName := range rigs {
+		d.reapIdlePolecatsForRig(rigName, opCfg)
+	}
+}
+
+// reapIdlePolecatsForRig handles idle polecat cleanup for a single rig.
+func (d *Daemon) reapIdlePolecatsForRig(rigName string, idleCfg *config.IdleManagementConfig) {
+	polecatsDir := filepath.Join(d.config.TownRoot, rigName, "polecats")
+	polecats, err := listPolecatWorktrees(polecatsDir)
+	if err != nil {
+		return // No polecats directory
+	}
+
+	suspendTimeout := idleCfg.AutoSuspendAfterD()
+	removeTimeout := idleCfg.AutoRemoveAfterD()
+	maxIdle := idleCfg.MaxIdlePoolV()
+	preserveSandbox := idleCfg.PreserveSandboxV()
+
+	now := time.Now()
+	var idleCount int
+
+	for _, polecatName := range polecats {
+		sessionName := session.PolecatSessionName(session.PrefixFor(rigName), polecatName)
+
+		// Check if tmux session exists
+		sessionAlive, err := d.tmux.HasSession(sessionName)
+		if err != nil {
+			continue
+		}
+
+		if !sessionAlive {
+			// No session — check if worktree should be removed (Phase 2).
+			worktreePath := filepath.Join(polecatsDir, polecatName, rigName)
+			if _, statErr := os.Stat(worktreePath); statErr != nil {
+				// No worktree either — skip (already cleaned up or invalid)
+				continue
+			}
+
+			idleCount++
+
+			// Only remove if pool is oversized and polecat has been idle long enough.
+			// Use worktree directory mtime as proxy for last activity when session is dead.
+			info, statErr := os.Stat(filepath.Join(polecatsDir, polecatName))
+			if statErr != nil {
+				continue
+			}
+			idleDuration := now.Sub(info.ModTime())
+
+			if idleCount > maxIdle && idleDuration >= removeTimeout {
+				if !preserveSandbox {
+					d.logger.Printf("IdlePolecats: removing long-idle polecat %s/%s worktree (idle %v, pool %d/%d)",
+						rigName, polecatName, idleDuration.Truncate(time.Minute), idleCount, maxIdle)
+					if removeErr := os.RemoveAll(filepath.Join(polecatsDir, polecatName)); removeErr != nil {
+						d.logger.Printf("IdlePolecats: failed to remove polecat %s/%s: %v", rigName, polecatName, removeErr)
+					} else {
+						idleCount--
+					}
+				}
+			}
+			continue
+		}
+
+		// Session is alive — check if it has hooked work (active polecats are not idle).
+		prefix := beads.GetPrefixForRig(d.config.TownRoot, rigName)
+		agentBeadID := beads.PolecatBeadIDWithPrefix(prefix, rigName, polecatName)
+		agentInfo, agentErr := d.getAgentBeadInfo(agentBeadID)
+		if agentErr == nil && agentInfo != nil && agentInfo.HookBead != "" {
+			// Has hooked work — actively working, skip.
+			continue
+		}
+
+		// Session alive but no hooked work — check activity for Phase 1 suspension.
+		lastActivity, actErr := d.tmux.GetSessionActivity(sessionName)
+		if actErr != nil {
+			continue
+		}
+
+		idleDuration := now.Sub(lastActivity)
+		if idleDuration >= suspendTimeout {
+			d.logger.Printf("IdlePolecats: suspending idle polecat %s/%s (inactive %v, threshold %v)",
+				rigName, polecatName, idleDuration.Truncate(time.Minute), suspendTimeout)
+			if killErr := d.tmux.KillSession(sessionName); killErr != nil {
+				d.logger.Printf("IdlePolecats: failed to kill session %s: %v", sessionName, killErr)
+			}
+			idleCount++
+		}
 	}
 }
 

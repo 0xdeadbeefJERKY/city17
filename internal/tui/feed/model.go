@@ -1,7 +1,11 @@
 package feed
 
 import (
+	"encoding/json"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -49,18 +53,21 @@ type Event struct {
 	Rig     string // which rig
 	Role    string // actor's role
 	Raw     string // raw line for fallback display
+	CostUSD float64 // optional cost annotation (from live snapshot)
 }
 
 // Agent represents an agent in the tree
 type Agent struct {
-	ID         string
-	Name       string
-	Role       string // mayor, witness, refinery, crew, polecat
-	Rig        string
-	Status     string // running, idle, working, dead
-	LastEvent  *Event
-	LastUpdate time.Time
-	Expanded   bool
+	ID          string
+	Name        string
+	Role        string // mayor, witness, refinery, crew, polecat
+	Rig         string
+	Status      string // running, idle, working, dead
+	LastEvent   *Event
+	LastUpdate  time.Time
+	Expanded    bool
+	SessionName string  // tmux session name for cost matching
+	SessionCost float64 // live session cost in USD
 }
 
 // Rig represents a rig with its agents
@@ -105,6 +112,12 @@ type Model struct {
 	stuckDetector     *StuckDetector
 	lastProblemsCheck time.Time
 	problemsError     error // last error from problems fetch
+
+	// Efficiency panel
+	showEfficiency    bool
+	efficiencyData    *EfficiencyData
+	lastEfficiencyFetch time.Time
+	costMode          bool // --cost-mode flag: start with efficiency panel visible
 
 	// Event source
 	eventChan <-chan Event
@@ -160,6 +173,16 @@ func (m *Model) SetTownRoot(townRoot string) {
 	m.mu.Unlock()
 }
 
+// SetCostMode enables cost-focused mode (shows efficiency panel on startup).
+func (m *Model) SetCostMode(enabled bool) {
+	m.mu.Lock()
+	m.costMode = enabled
+	if enabled {
+		m.showEfficiency = true
+	}
+	m.mu.Unlock()
+}
+
 // Init initializes the model
 func (m *Model) Init() tea.Cmd {
 	cmds := []tea.Cmd{
@@ -170,6 +193,10 @@ func (m *Model) Init() tea.Cmd {
 	// If starting in problems view, fetch problems immediately
 	if m.viewMode == ViewProblems {
 		cmds = append(cmds, m.fetchProblems())
+	}
+	// If cost mode or efficiency panel visible, fetch efficiency data
+	if m.showEfficiency {
+		cmds = append(cmds, m.fetchEfficiencyData())
 	}
 	return tea.Batch(cmds...)
 }
@@ -336,6 +363,28 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, m.fetchProblems())
 		}
 
+	case efficiencyUpdateMsg:
+		if msg.data != nil {
+			// Fresh data arrived
+			m.mu.Lock()
+			m.efficiencyData = msg.data
+			m.lastEfficiencyFetch = time.Now()
+			scheduleNext := m.showEfficiency
+			m.mu.Unlock()
+			m.updateViewportSizes()
+			if scheduleNext {
+				cmds = append(cmds, m.efficiencyRefreshTick())
+			}
+		} else {
+			// Tick fired - fetch new data if panel is visible
+			m.mu.RLock()
+			visible := m.showEfficiency
+			m.mu.RUnlock()
+			if visible {
+				cmds = append(cmds, m.fetchEfficiencyData())
+			}
+		}
+
 	case tickMsg:
 		cmds = append(cmds, tick())
 	}
@@ -372,6 +421,9 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.help.ShowAll = m.showHelp
 		m.mu.Unlock()
 		return m, nil
+
+	case key.Matches(msg, m.keys.ToggleEfficiency):
+		return m.toggleEfficiency()
 
 	case key.Matches(msg, m.keys.ToggleProblems):
 		return m.toggleProblemsView()
@@ -473,6 +525,35 @@ func (m *Model) toggleProblemsView() (tea.Model, tea.Cmd) {
 		return m, m.fetchProblems()
 	}
 	return m, nil
+}
+
+// toggleEfficiency toggles the efficiency panel visibility
+func (m *Model) toggleEfficiency() (tea.Model, tea.Cmd) {
+	m.mu.Lock()
+	m.showEfficiency = !m.showEfficiency
+	show := m.showEfficiency
+	m.mu.Unlock()
+	m.updateViewportSizes()
+	if show {
+		return m, m.fetchEfficiencyData()
+	}
+	return m, nil
+}
+
+// fetchEfficiencyData returns a command that fetches efficiency metrics
+func (m *Model) fetchEfficiencyData() tea.Cmd {
+	return func() tea.Msg {
+		fn := m.fetchEfficiency()
+		data := fn()
+		return efficiencyUpdateMsg{data: &data}
+	}
+}
+
+// efficiencyRefreshTick returns a command that schedules the next efficiency refresh
+func (m *Model) efficiencyRefreshTick() tea.Cmd {
+	return tea.Tick(15*time.Second, func(t time.Time) tea.Msg {
+		return efficiencyUpdateMsg{} // Empty triggers refresh
+	})
 }
 
 // handleTabKey handles Tab key for panel/problem cycling
@@ -692,7 +773,13 @@ func (m *Model) updateViewportSizes() {
 		borderHeight = 2 // single panel
 	}
 
-	availableHeight := m.height - headerHeight - statusHeight - helpHeight - borderHeight
+	// Efficiency panel takes 4 lines (border top + 1-2 content + border bottom)
+	efficiencyHeight := 0
+	if m.showEfficiency && m.viewMode != ViewProblems {
+		efficiencyHeight = 4
+	}
+
+	availableHeight := m.height - headerHeight - statusHeight - helpHeight - borderHeight - efficiencyHeight
 	if availableHeight < 6 {
 		availableHeight = 6
 	}
@@ -748,9 +835,64 @@ func (m *Model) updateViewContentLocked() {
 	if m.viewMode == ViewProblems {
 		m.problemsViewport.SetContent(m.renderProblemsContent())
 	} else {
+		m.loadLiveCosts()
 		m.treeViewport.SetContent(m.renderTree())
 		m.convoyViewport.SetContent(m.renderConvoys())
 		m.feedViewport.SetContent(m.renderFeed())
+	}
+}
+
+// loadLiveCosts reads the live cost snapshot and applies costs to agents.
+// Caller must hold m.mu.
+func (m *Model) loadLiveCosts() {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return
+	}
+
+	// Try GT_HOME first, then ~/.gt
+	dataDir := os.Getenv("GT_HOME")
+	if dataDir != "" {
+		dataDir = filepath.Join(dataDir, ".gt")
+	} else {
+		dataDir = filepath.Join(home, ".gt")
+	}
+
+	livePath := filepath.Join(dataDir, "costs-live.json")
+	data, err := os.ReadFile(livePath)
+	if err != nil {
+		return
+	}
+
+	var snapshot struct {
+		Timestamp time.Time `json:"timestamp"`
+		Sessions  []struct {
+			Session string  `json:"session"`
+			CostUSD float64 `json:"cost_usd"`
+		} `json:"sessions"`
+	}
+	if err := json.Unmarshal(data, &snapshot); err != nil {
+		return
+	}
+
+	// Skip if stale (>60s)
+	if time.Since(snapshot.Timestamp) > 60*time.Second {
+		return
+	}
+
+	// Build lookup map
+	costBySession := make(map[string]float64)
+	for _, s := range snapshot.Sessions {
+		costBySession[s.Session] = s.CostUSD
+	}
+
+	// Apply to agents
+	for _, rig := range m.rigs {
+		for _, agent := range rig.Agents {
+			if cost, ok := costBySession[agent.SessionName]; ok {
+				agent.SessionCost = cost
+			}
+		}
 	}
 }
 
@@ -784,16 +926,31 @@ func (m *Model) addEventLocked(e Event) bool {
 		if e.Actor != "" {
 			agent, ok := rig.Agents[e.Actor]
 			if !ok {
+				// Extract short name from actor path (e.g., "gastown/crew/joe" -> "joe")
+				shortName := e.Actor
+				if parts := strings.Split(e.Actor, "/"); len(parts) > 0 {
+					shortName = parts[len(parts)-1]
+				}
 				agent = &Agent{
-					ID:   e.Actor,
-					Name: e.Actor,
-					Role: e.Role,
-					Rig:  e.Rig,
+					ID:          e.Actor,
+					Name:        e.Actor,
+					Role:        e.Role,
+					Rig:         e.Rig,
+					SessionName: deriveSessionName(e.Rig, e.Role, shortName),
 				}
 				rig.Agents[e.Actor] = agent
 			}
 			agent.LastEvent = &e
 			agent.LastUpdate = e.Time
+		}
+	}
+
+	// Annotate event with agent's session cost if available
+	if e.Rig != "" && e.Actor != "" {
+		if rig, ok := m.rigs[e.Rig]; ok {
+			if agent, ok := rig.Agents[e.Actor]; ok && agent.SessionCost > 0 {
+				e.CostUSD = agent.SessionCost
+			}
 		}
 	}
 
